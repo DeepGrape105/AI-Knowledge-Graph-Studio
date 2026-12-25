@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "studio-python"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = [
+    "asyncpg>=0.30,<1",
+    "fastapi>=0.115,<1",
+    "httpx>=0.28,<1",
+    "langgraph>=1,<2",
+    "pydantic>=2.10,<3",
+    "pypdf>=6,<7",
+    "PyJWT>=2.10,<3",
+    "python-multipart>=0.0.20,<1",
+    "sqlalchemy[asyncio]>=2.0,<2.1",
+    "uvicorn>=0.34,<1",
+]
+
+[project.optional-dependencies]
+semantic = ["onnxruntime==1.22.1","tokenizers==0.21.4","numpy>=1.26,<3"]
+test = ["pytest>=8,<10"]
+checkpointer-poc = ["langgraph-checkpoint-postgres==3.3.0", "psycopg[binary]>=3.2,<4"]
+
+[tool.setuptools.packages.find]
+include = ["studio*"]
+
+[tool.setuptools.package-data]
+studio = ["migrations/*.sql"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

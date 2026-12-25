@@ -1,0 +1,290 @@
+import asyncio
+import json
+import time
+from contextlib import asynccontextmanager
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, FastAPI, File, Form, Header, Path, Query, Request, UploadFile
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse, StreamingResponse
+from sqlalchemy.exc import SQLAlchemyError
+
+from . import materials
+from .changesets import finalize
+from .auth import Owner, configure as configure_auth, principal, router as auth_router
+from .assertions import load as load_assertion
+from .assertion_history import preview as preview_assertion, propose as propose_assertion_restore
+from .conversation import submit
+from .db import Problem, database, execute, one, rows
+from .document_retry import retry_document
+from .documents import MAX_FILE_BYTES, inspect
+from .history import knowledge_history, restore_candidate
+from .graph_api import router as graph_router
+from .migrate import require_schema
+from .repositories import chat, graph
+from .runtime_diagnostics import request_diagnostics, run_diagnostics, runtime_metrics
+from .runtime_telemetry import configure_runtime_logging
+from .schemas import AssertionRestore, CreateChat, Finalize, Message
+
+router = APIRouter(prefix="/api/studio/graphs/{graph_id}")
+
+
+@router.get("/shared-materials")
+async def shared_materials(request: Request, graph_id: UUID, owner: Owner,
+                           offset: Annotated[int, Query(ge=0, le=2147483647)] = 0):
+    async with request.app.state.sessions() as db:
+        await graph(db,graph_id,owner)
+        return JSONResponse(jsonable_encoder(await materials.catalog(db,owner,graph_id,offset)),
+                            headers={"Cache-Control":"no-store"})
+
+
+@router.get("/chats/{chat_id}/changesets/{candidate_id}/references")
+async def references(request: Request, graph_id: UUID, chat_id: UUID, candidate_id: UUID, owner: Owner):
+    async with request.app.state.sessions.begin() as db:
+        await chat(db,graph_id,chat_id,owner)
+        return JSONResponse(jsonable_encoder(await materials.references(db,owner,graph_id,chat_id,candidate_id)),
+                            headers={"Cache-Control":"no-store"})
+
+
+@router.get("/chats")
+async def list_chats(request: Request, graph_id: UUID, owner: Owner):
+    async with request.app.state.sessions() as db:
+        await graph(db, graph_id, owner)
+        return await rows(db, """SELECT id,title FROM studio_chat WHERE graph_id=:id AND owner_user_id=:owner
+                                 ORDER BY created_at,id""", id=graph_id, owner=owner)
+
+
+@router.post("/chats")
+async def create_chat(request: Request, graph_id: UUID, owner: Owner, body: CreateChat):
+    async with request.app.state.sessions.begin() as db:
+        await graph(db, graph_id, owner)
+        await execute(db, """INSERT INTO studio_chat(id,graph_id,owner_user_id,title) VALUES (:id,:graph,:owner,:title)
+                            ON CONFLICT(id) DO NOTHING""",
+                      id=body.id, graph=graph_id, owner=owner, title=body.title)
+        result = await chat(db, graph_id, body.id, owner)
+        if result["title"] != body.title:
+            raise Problem(409, "会话 ID 已用于其他会话")
+        return {"id": body.id, "title": body.title}
+
+
+@router.get("/chats/{chat_id}")
+async def state(request: Request, graph_id: UUID, chat_id: UUID, owner: Owner):
+    async with request.app.state.sessions.begin() as db:
+        await chat(db, graph_id, chat_id, owner, lock=True)
+        messages = await rows(db, """SELECT m.id,role,content,intent,a.filename FROM studio_chat_message m
+                                     LEFT JOIN studio_attachment a ON a.message_id=m.id WHERE m.chat_id=:id
+                                     ORDER BY m.created_at DESC,m.role,m.id LIMIT 100""", id=chat_id)
+        tasks = await rows(db, """SELECT t.id,t.intent,t.status,t.revision,t.deferred_revision,t.parent_task_id,
+                                  latest.id AS run_id,latest.outcome,latest.outcome_message,
+                                  c.id AS change_set_id,c.snapshot_hash,c.snapshot_version,
+                                  CASE WHEN c.status='PENDING' THEN c.operations END AS operations,
+                                  c.base_knowledge_revision
+                                  FROM studio_agent_task t
+                                  LEFT JOIN LATERAL (SELECT r.id,r.outcome,r.outcome_message
+                                    FROM studio_agent_run r WHERE r.task_id=t.id AND r.revision=t.revision
+                                    ORDER BY r.created_at DESC,r.id DESC LIMIT 1) latest ON true
+                                  LEFT JOIN studio_change_set c
+                                  ON c.task_id=t.id AND c.status IN ('PENDING','FINALIZED') WHERE t.chat_id=:id
+                                  ORDER BY t.created_at DESC,t.id DESC LIMIT 100""", id=chat_id)
+        cursor = await one(db, "SELECT coalesce(max(id),0) AS id FROM studio_event_log WHERE chat_id=:id", id=chat_id)
+        return {"messages": list(reversed(messages)), "tasks": tasks, "cursor": str(cursor["id"])}
+
+
+@router.get("/chats/{chat_id}/requests/{request_id}/diagnostics")
+async def diagnose_request(request: Request, graph_id: UUID, chat_id: UUID, request_id: UUID, owner: Owner):
+    async with request.app.state.sessions.begin() as db:
+        await execute(db, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        await chat(db, graph_id, chat_id, owner)
+        return await request_diagnostics(db, chat_id, request_id)
+
+
+@router.get("/chats/{chat_id}/runs/{run_id}/diagnostics")
+async def diagnose_run(request: Request, graph_id: UUID, chat_id: UUID, run_id: UUID, owner: Owner,
+                       after: Annotated[int, Query(ge=0, le=9223372036854775807)] = 0,
+                       limit: Annotated[int, Query(ge=1, le=200)] = 100):
+    async with request.app.state.sessions.begin() as db:
+        await execute(db, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        await chat(db, graph_id, chat_id, owner)
+        return await run_diagnostics(db, chat_id, run_id, after, limit)
+
+
+@router.get("/chats/{chat_id}/runtime-metrics")
+async def read_runtime_metrics(request: Request, graph_id: UUID, chat_id: UUID, owner: Owner,
+                               hours: Annotated[int, Query(ge=1, le=720)] = 24):
+    async with request.app.state.sessions() as db:
+        await chat(db, graph_id, chat_id, owner)
+        return await runtime_metrics(db, chat_id, hours)
+
+
+@router.post("/chats/{chat_id}/messages")
+async def send(request: Request, graph_id: UUID, chat_id: UUID, owner: Owner, body: Message):
+    return await submit(request.app.state.sessions, graph_id, chat_id, owner, body)
+
+
+@router.post("/chats/{chat_id}/attachments")
+async def upload_message(request: Request, graph_id: UUID, chat_id: UUID, owner: Owner,
+                         attachment: Annotated[UploadFile, File()], request_id: Annotated[UUID, Form()],
+                         content: Annotated[str, Form(max_length=16000)] = ""):
+    upload = inspect(attachment.filename or "", attachment.content_type or "",
+                     await attachment.read(MAX_FILE_BYTES + 1))
+    body = Message(request_id=request_id, content=content.strip() or "从附件抽取知识")
+    return await submit(request.app.state.sessions, graph_id, chat_id, owner, body, upload)
+
+
+@router.post("/chats/{chat_id}/tasks/{task_id}/retry")
+async def recover_document(request: Request, graph_id: UUID, chat_id: UUID, task_id: UUID,
+                           owner: Owner, request_id: UUID):
+    async with request.app.state.sessions.begin() as db:
+        return await retry_document(db, graph_id, chat_id, owner, task_id, request_id)
+
+
+@router.post("/chats/{chat_id}/changesets/{candidate_id}/finalize")
+async def apply(request: Request, graph_id: UUID, chat_id: UUID, candidate_id: UUID, owner: Owner, body: Finalize):
+    async with request.app.state.sessions.begin() as db:
+        return await finalize(db, graph_id, chat_id, owner, candidate_id, body)
+
+
+@router.get("/chats/{chat_id}/changesets/{candidate_id}/observations")
+async def observations(request: Request, graph_id: UUID, chat_id: UUID, candidate_id: UUID, owner: Owner):
+    async with request.app.state.sessions() as db:
+        await chat(db, graph_id, chat_id, owner)
+        return await rows(db, """SELECT o.id,o.tool,o.input,o.output,o.generation,o.created_at
+            FROM studio_change_set c JOIN studio_agent_task t ON t.id=c.task_id
+            JOIN studio_agent_run r ON r.id=c.run_id
+            JOIN studio_tool_observation o ON o.run_id=r.id AND o.revision=c.revision AND o.generation=r.generation
+            WHERE c.id=:candidate AND t.chat_id=:chat ORDER BY o.created_at,o.id LIMIT 100""",
+                          candidate=candidate_id, chat=chat_id)
+
+
+@router.get("/history/knowledge")
+async def history(request: Request, graph_id: UUID, owner: Owner,
+                  before: Annotated[int, Query(ge=1, le=9223372036854775807)] = 9223372036854775807):
+    async with request.app.state.sessions() as db:
+        return await knowledge_history(db, graph_id, owner, before)
+
+
+@router.get("/assertions/{assertion_id}")
+async def read_assertion(request: Request, graph_id: UUID, assertion_id: UUID, owner: Owner):
+    async with request.app.state.sessions() as db:
+        await graph(db, graph_id, owner)
+        result = await load_assertion(db, graph_id, assertion_id)
+        if result is None:
+            raise Problem(404, "断言不存在")
+        return result
+
+
+@router.get("/assertions")
+async def list_assertions(request: Request, graph_id: UUID, owner: Owner,
+                          q: Annotated[str, Query(max_length=200)] = "",
+                          after: UUID | None = None):
+    async with request.app.state.sessions() as db:
+        await graph(db, graph_id, owner)
+        return await rows(db, """SELECT id,description,entity_version,deleted_at IS NOT NULL AS deleted
+            FROM v1_canonical_assertion WHERE graph_id=:graph AND (CAST(:after AS uuid) IS NULL OR id>:after)
+            AND (:q='' OR position(lower(:q) in lower(coalesce(description,'')))>0 OR id::text=:q)
+            ORDER BY id LIMIT 51""", graph=graph_id, q=q, after=after)
+
+
+@router.get("/assertions/{assertion_id}/versions")
+async def assertion_versions(request: Request, graph_id: UUID, assertion_id: UUID, owner: Owner,
+                             before: Annotated[int, Query(ge=1, le=9223372036854775807)] = 9223372036854775807):
+    async with request.app.state.sessions() as db:
+        await graph(db, graph_id, owner)
+        return await rows(db, """SELECT entity_version,knowledge_revision,created_at FROM v1_assertion_version
+            WHERE graph_id=:graph AND assertion_id=:id AND entity_version<:before
+            ORDER BY entity_version DESC LIMIT 50""", graph=graph_id, id=assertion_id, before=before)
+
+
+AssertionVersion = Annotated[int, Path(ge=1, le=9223372036854775807)]
+
+
+@router.get("/assertions/{assertion_id}/versions/{version}")
+async def historical_assertion(request: Request, graph_id: UUID, assertion_id: UUID,
+                               version: AssertionVersion, owner: Owner):
+    async with request.app.state.sessions.begin() as db:
+        return await preview_assertion(db, graph_id, owner, assertion_id, version)
+
+
+@router.post("/chats/{chat_id}/assertions/{assertion_id}/versions/{version}/restore")
+async def restore_assertion(request: Request, graph_id: UUID, chat_id: UUID, assertion_id: UUID,
+                            version: AssertionVersion, owner: Owner, body: AssertionRestore):
+    async with request.app.state.sessions.begin() as db:
+        return await propose_assertion_restore(db, graph_id, chat_id, owner, assertion_id, version, body)
+
+
+@router.post("/chats/{chat_id}/restore/{source_id}")
+async def restore(request: Request, graph_id: UUID, chat_id: UUID, source_id: UUID, owner: Owner, request_id: UUID):
+    async with request.app.state.sessions.begin() as db:
+        return await restore_candidate(db, graph_id, chat_id, owner, source_id, request_id)
+
+
+async def event_stream(sessions, chat_id, cursor, expires):
+    cutoff = min(expires, time.time() + 30)
+    next_keepalive = 0.0
+    while time.time() < cutoff:
+        async with sessions() as db:
+            events = await rows(db, """SELECT id,event_type,payload FROM studio_event_log
+                                       WHERE chat_id=:chat AND id>:cursor
+                                       AND event_type NOT IN ('run_claimed','run_yielded','run_finished')
+                                       ORDER BY id LIMIT 100""",
+                                chat=chat_id, cursor=cursor)
+        for entry in events:
+            cursor = entry["id"]
+            data = json.dumps(entry["payload"], ensure_ascii=False)
+            yield f"id: {cursor}\nevent: {entry['event_type']}\ndata: {data}\n\n"
+        if events:
+            continue
+        now = time.monotonic()
+        if now >= next_keepalive:
+            yield ": keepalive\n\n"
+            next_keepalive = now + 10
+        await asyncio.sleep(0.5)
+
+
+@router.get("/chats/{chat_id}/events")
+async def stream(request: Request, graph_id: UUID, chat_id: UUID, identity=Depends(principal),
+                 last_event_id: Annotated[int, Header(ge=0, le=9223372036854775807)] = 0):
+    owner, expires = identity
+    sessions = request.app.state.sessions
+    async with sessions() as db:
+        await chat(db, graph_id, chat_id, owner)
+    return StreamingResponse(event_stream(sessions, chat_id, last_event_id, expires), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"})
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    configure_runtime_logging()
+    configure_auth(app)
+    engine, app.state.sessions = database()
+    app.state.engine = engine
+    try:
+        await require_schema(engine)
+        yield
+    finally:
+        await engine.dispose()
+
+
+app = FastAPI(title="AI Knowledge Graph Studio", lifespan=lifespan)
+app.include_router(auth_router)
+app.include_router(router)
+app.include_router(graph_router)
+
+
+@app.get("/health/ready", include_in_schema=False)
+async def readiness(request: Request):
+    try:
+        await require_schema(request.app.state.engine)
+    except (RuntimeError, SQLAlchemyError, OSError):
+        return JSONResponse({"status": "unavailable"}, status_code=503)
+    return {"status": "ready"}
+
+
+@app.exception_handler(Problem)
+async def handle_problem(_request: Request, error: Problem):
+    payload = {"detail": error.detail}
+    if error.code:
+        payload["code"] = error.code
+    return JSONResponse(payload, status_code=error.status,
+                        headers={"WWW-Authenticate": "Bearer"} if error.status == 401 else None)

@@ -1,0 +1,118 @@
+name: ai-knowledge-graph-studio
+x-python-db: &python-db
+  STUDIO_DB_HOST: postgres
+  STUDIO_DB_NAME: studio_graph
+  STUDIO_DB_USER: studio
+  STUDIO_DB_PASSWORD: ${STUDIO_DB_PASSWORD:?Set STUDIO_DB_PASSWORD in .env}
+x-python-provider: &python-provider
+  STUDIO_ADMISSION_ENABLED: ${STUDIO_ADMISSION_ENABLED:-0}
+  STUDIO_ADMISSION_OPTIMIZED: ${STUDIO_ADMISSION_OPTIMIZED:-1}
+  STUDIO_MODEL_PROVIDER: ${STUDIO_MODEL_PROVIDER:-}
+  STUDIO_MODEL_ACCOUNT: ${STUDIO_MODEL_ACCOUNT:-default}
+  STUDIO_EMBEDDING_PROVIDER: ${STUDIO_EMBEDDING_PROVIDER:-}
+  STUDIO_EMBEDDING_ACCOUNT: ${STUDIO_EMBEDDING_ACCOUNT:-default}
+  STUDIO_ADMISSION_CONCURRENCY: ${STUDIO_ADMISSION_CONCURRENCY:-3}
+  STUDIO_ADMISSION_RPM: ${STUDIO_ADMISSION_RPM:-120}
+  STUDIO_ADMISSION_TPM: ${STUDIO_ADMISSION_TPM:-1200000}
+  STUDIO_ADMISSION_REQUEST_BURST: ${STUDIO_ADMISSION_REQUEST_BURST:-10}
+  STUDIO_ADMISSION_TOKEN_BURST: ${STUDIO_ADMISSION_TOKEN_BURST:-180000}
+  STUDIO_ADMISSION_PLANNER_SECONDS: ${STUDIO_ADMISSION_PLANNER_SECONDS:-10}
+  STUDIO_MODEL_URL: ${STUDIO_MODEL_URL:-}
+  STUDIO_MODEL_NAME: ${STUDIO_MODEL_NAME:-}
+  STUDIO_MODEL_KEY: ${STUDIO_MODEL_KEY:-}
+  STUDIO_CONTEXT_TOKENS: ${STUDIO_CONTEXT_TOKENS:-64000}
+  STUDIO_MODEL_JSON_SCHEMA: ${STUDIO_MODEL_JSON_SCHEMA:-0}
+  STUDIO_MODEL_NO_THINKING: ${STUDIO_MODEL_NO_THINKING:-0}
+  STUDIO_EMBEDDING_URL: ${STUDIO_EMBEDDING_URL:-}
+  STUDIO_EMBEDDING_MODEL: ${STUDIO_EMBEDDING_MODEL:-}
+  STUDIO_EMBEDDING_KEY: ${STUDIO_EMBEDDING_KEY:-}
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: studio_graph
+      POSTGRES_USER: studio
+      POSTGRES_PASSWORD: ${STUDIO_DB_PASSWORD:?Set STUDIO_DB_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:15432:5432"
+    volumes:
+      - studio_pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U studio -d studio_graph"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  python-migrate:
+    image: ${COMPOSE_PROJECT_NAME:-ai-knowledge-graph-studio}-python
+    build: ./module2/python-backend
+    command: ["python", "-m", "studio.migrate"]
+    restart: "no"
+    environment: *python-db
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  python-api:
+    image: ${COMPOSE_PROJECT_NAME:-ai-knowledge-graph-studio}-python
+    pull_policy: never
+    restart: unless-stopped
+    environment:
+      <<: [*python-db, *python-provider]
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+      STUDIO_DEMO_USERNAME: ${STUDIO_DEMO_USERNAME:-demo}
+      STUDIO_DEMO_PASSWORD: ${STUDIO_DEMO_PASSWORD:-}
+      STUDIO_DEMO_PASSWORD_HASH: ${STUDIO_DEMO_PASSWORD_HASH:-}
+      STUDIO_DEMO_SECONDARY_USERNAME: ${STUDIO_DEMO_SECONDARY_USERNAME:-demo2}
+      STUDIO_DEMO_SECONDARY_PASSWORD: ${STUDIO_DEMO_SECONDARY_PASSWORD:-}
+      STUDIO_DEMO_SECONDARY_PASSWORD_HASH: ${STUDIO_DEMO_SECONDARY_PASSWORD_HASH:-}
+      DOCUMENT_AGENT_MAX_OWNER_STORED_BYTES: ${DOCUMENT_AGENT_MAX_OWNER_STORED_BYTES:-104857600}
+    depends_on:
+      python-migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:18082/health/ready', timeout=3).close()"]
+      interval: 5s
+      timeout: 4s
+      retries: 10
+
+  python-worker:
+    image: ${COMPOSE_PROJECT_NAME:-ai-knowledge-graph-studio}-python
+    pull_policy: never
+    restart: unless-stopped
+    init: true
+    command: ["python", "-m", "studio.worker"]
+    environment:
+      <<: [*python-db, *python-provider]
+      STUDIO_DOCUMENT_RETENTION_DAYS: ${STUDIO_DOCUMENT_RETENTION_DAYS:-${DOCUMENT_AGENT_RETENTION_DAYS:-0}}
+      STUDIO_DOCUMENT_CONCURRENCY: ${STUDIO_DOCUMENT_CONCURRENCY:-3}
+      STUDIO_AGENT_TOOL_CONCURRENCY: ${STUDIO_AGENT_TOOL_CONCURRENCY:-3}
+      STUDIO_DOCUMENT_SLICE_CHUNKS: ${STUDIO_DOCUMENT_SLICE_CHUNKS:-8}
+      STUDIO_AGENT_TIMEOUT_SECONDS: ${STUDIO_AGENT_TIMEOUT_SECONDS:-240}
+    depends_on:
+      python-migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-m", "studio.health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  frontend:
+    build: ./module2/frontend
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:13331:80"
+    depends_on:
+      python-api:
+        condition: service_healthy
+      python-worker:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  studio_pg:

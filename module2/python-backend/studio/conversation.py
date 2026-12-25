@@ -1,0 +1,141 @@
+import asyncio
+import logging
+import os
+from time import perf_counter
+from uuid import UUID, uuid4, uuid5
+
+from .admission import planning_scope
+from .db import Problem, execute, fingerprint, rows
+from .documents import Upload, attach, reserve_upload
+from .intent import plan_message
+from .intent_policy import validate_plan
+from .message_dispatcher import dispatch
+from .planning_claims import complete_claim, release_claim, replay, require_claim, wait_for_claim
+from .repositories import chat, graph
+from .runtime_telemetry import elapsed_ms, error_category, planning_requests, runtime_log
+from .schemas import Message
+
+logger = logging.getLogger(__name__)
+
+
+async def planner_context(db, chat_id, selected, conversation, knowledge):
+    tasks = await rows(db, """SELECT t.id,t.intent,t.status,t.revision,t.deferred_revision,
+        left(v.instructions->>0,400) AS topic, r.status AS active_run_status
+        FROM studio_agent_task t
+        JOIN studio_task_revision v ON v.task_id=t.id AND v.number=1
+        LEFT JOIN studio_agent_run r ON r.task_id=t.id AND r.revision=t.revision
+          AND r.status IN ('QUEUED','RUNNING')
+        WHERE t.chat_id=:id ORDER BY (t.id=CAST(:selected AS uuid)) DESC, t.created_at DESC, t.id DESC
+        LIMIT 12""", id=chat_id, selected=selected)
+    return {"chat_title": conversation["title"], "graph_title": knowledge["title"],
+            "selected_task_id": selected, "tasks": tasks}
+
+
+async def submit(sessions, graph_id: UUID, chat_id: UUID, owner: UUID, body: Message, upload: Upload | None = None):
+    payload = body.model_dump(mode="json")
+    if not body.shared_attachment_ids:
+        payload.pop("shared_attachment_ids")  # Preserve existing request receipts.
+    digest = fingerprint({"message": payload, "filename": upload.filename,
+                          "sha256": upload.sha256} if upload else payload)
+    token = uuid4()
+    waiting_since = perf_counter()
+    previous = await wait_for_claim(sessions, graph_id, chat_id, owner, body.request_id, digest, token)
+    if previous is not None:
+        return previous
+    metrics = {"claim_wait_ms": elapsed_ms(waiting_since), "provider_requests": []}
+    try:
+        async with sessions() as db:
+            conversation = await chat(db, graph_id, chat_id, owner)
+            knowledge = await graph(db, graph_id, owner)
+            context = await planner_context(db, chat_id, body.task_id, conversation, knowledge)
+
+        # External planning runs with no open database transaction.
+        started = perf_counter()
+        trace = planning_requests.set(metrics["provider_requests"])
+        deadline = asyncio.get_running_loop().time() + min(18, float(os.getenv("STUDIO_ADMISSION_PLANNER_SECONDS", "10")))
+        admission = planning_scope.set((sessions, token, uuid5(chat_id, str(body.request_id)), deadline))
+        try:
+            plan = await plan_message(body, context, upload)
+        finally:
+            planning_scope.reset(admission)
+            planning_requests.reset(trace)
+            metrics["plan_ms"] = elapsed_ms(started)
+        result = await commit_plan(sessions, graph_id, chat_id, owner, body, upload, digest, token, plan, metrics)
+        runtime_log(logger, logging.INFO, "message_dispatched", request_id=body.request_id, chat_id=chat_id,
+                    message_id=result["message_id"], run_id=result.get("run_id"), task_id=result.get("task_id"),
+                    action_count=len(result["actions"]), plan_ms=metrics["plan_ms"])
+        return result
+    except Problem as error:
+        # An expired planner may fail after its replacement has committed.
+        async with sessions.begin() as db:
+            await chat(db, graph_id, chat_id, owner, lock=True)
+            previous = await replay(db, chat_id, body.request_id, digest)
+            if previous is not None:
+                return previous
+            await release_claim(db, chat_id, body.request_id, token)
+        runtime_log(logger, logging.WARNING, "message_dispatch_failed", request_id=body.request_id, chat_id=chat_id,
+                    error_code=error.code, error_category=error_category(error.code), status=error.status,
+                    planning=metrics)
+        raise
+
+
+async def commit_plan(sessions, graph_id, chat_id, owner, body, upload, digest, token, plan, metrics):
+    started = perf_counter()
+    async with sessions.begin() as db:
+        await chat(db, graph_id, chat_id, owner, lock=True)
+        previous = await replay(db, chat_id, body.request_id, digest)
+        if previous is not None:
+            return previous
+        await require_claim(db, chat_id, body.request_id, token)
+        source = validate_plan(plan, body.content, upload)
+        if source:
+            await reserve_upload(db, owner, len(source.payload))
+        knowledge = await graph(db, graph_id, owner, lock=True)
+        message_id = uuid4()
+        actions = plan.ordered()
+        intent = "COMPOSITE" if len(actions) > 1 else actions[0].kind
+        await execute(db, """INSERT INTO studio_chat_message(id,chat_id,request_id,role,content,intent,fingerprint,created_at)
+            VALUES (:id,:chat,:request,'user',:content,:intent,:digest,clock_timestamp())""",
+                      id=message_id, chat=chat_id, request=body.request_id, content=body.content,
+                      intent=intent, digest=digest)
+        if source:
+            await attach(db, message_id, source)
+        outcomes = await dispatch(db, graph_id, chat_id, message_id, knowledge, body, actions)
+        result = {"intent": intent, "message_id": str(message_id), "actions": outcomes}
+        if len(outcomes) == 1:
+            result["intent"] = outcomes[0]["intent"]
+        questions = [outcome for outcome in outcomes if "answer" in outcome]
+        if questions:
+            result["answer"] = questions[-1]["answer"]
+        tasks = [outcome for outcome in outcomes if "task_id" in outcome]
+        if body.shared_attachment_ids:
+            if intent!="CREATE_TASK" or len(tasks)!=1:
+                raise Problem(422,"共享资料仅适用于单个新建任务")
+            shared = await rows(db, """SELECT a.message_id,d.id,d.content_sha256
+                FROM studio_attachment a JOIN studio_chat_message m ON m.id=a.message_id
+                JOIN studio_chat c ON c.id=m.chat_id
+                JOIN v1_document_import d ON d.id=a.document_id AND d.content_sha256=a.sha256
+                WHERE a.message_id=ANY(CAST(:ids AS uuid[])) AND c.owner_user_id=:owner
+                AND c.graph_id=:graph AND d.owner_user_id=:owner AND d.graph_id=:graph
+                AND d.status='CANDIDATES_READY' AND d.payload_purged_at IS NULL
+                AND a.purged_at IS NULL FOR SHARE OF a,d""",
+                owner=owner,graph=graph_id,ids=body.shared_attachment_ids)
+            if len(shared)!=len(set(body.shared_attachment_ids)):
+                raise Problem(422,"共享资料不可用")
+            # Preserve the first explicitly selected origin for duplicate uploads.
+            for item in sorted(shared,key=lambda row:body.shared_attachment_ids.index(row["message_id"])):
+                await execute(db, """INSERT INTO studio_document_grant
+                    (task_id,document_id,owner_user_id,document_sha256,source_message_id)
+                    VALUES (:task,:doc,:owner,:sha,:source) ON CONFLICT DO NOTHING""",
+                    task=tasks[0]["task_id"],doc=item["id"],owner=owner,sha=item["content_sha256"],
+                    source=item["message_id"])
+        if tasks:
+            # Existing clients use the last affected task to update the selection.
+            last = tasks[-1]
+            result.update({key: last[key] for key in ("task_id", "run_id", "revision", "mode", "parent_task_id")
+                           if key in last})
+        await execute(db, """UPDATE studio_chat_message SET response=:result,intent=:intent,
+            planning_metrics=:metrics WHERE id=:id""", id=message_id, result=result, intent=result["intent"],
+                      metrics={**metrics, "dispatch_ms": elapsed_ms(started)}, json_fields=("result", "metrics"))
+        await complete_claim(db, chat_id, body.request_id, token)
+        return result

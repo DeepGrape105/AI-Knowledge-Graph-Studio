@@ -1,0 +1,13 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+  python-migrate:
+    build:
+      context: ./module2/python-backend
+      args:
+        STUDIO_EXTRAS: "[semantic]"
+  python-worker:
+    environment:
+      STUDIO_LOCAL_BGE: /models/bge
+    volumes:
+      - "${STUDIO_BGE_DIR:?Set STUDIO_BGE_DIR}:/models/bge:ro"

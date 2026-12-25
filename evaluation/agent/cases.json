@@ -1,0 +1,667 @@
+{
+  "version": "10-12C.1",
+  "confirmed_aliases": {},
+  "cases": [
+    {
+      "id": "selected",
+      "split": "dev",
+      "instructions": [
+        "给当前选中的任务补充监测阈值。"
+      ],
+      "delivery": [],
+      "mock_labels": [],
+      "intent": "IMPROVE",
+      "selected": true,
+      "reference": "program"
+    },
+    {
+      "id": "named",
+      "split": "dev",
+      "instructions": [
+        "修改名为「合成巡检甲」的任务，补充停机阈值。"
+      ],
+      "delivery": [],
+      "mock_labels": [],
+      "intent": "IMPROVE",
+      "reference": "program"
+    },
+    {
+      "id": "ambiguous",
+      "split": "dev",
+      "instructions": [
+        "给两个巡检任务中的一个补充频率。我还没决定是合成巡检甲还是合成巡检乙。"
+      ],
+      "delivery": [],
+      "mock_labels": [],
+      "intent": "CLARIFY",
+      "reference": "program"
+    },
+    {
+      "id": "unfinished",
+      "split": "holdout",
+      "instructions": [
+        "补充检查项"
+      ],
+      "delivery": [],
+      "mock_labels": [],
+      "intent": "CLARIFY",
+      "reference": "program"
+    },
+    {
+      "id": "continue",
+      "split": "dev",
+      "instructions": [
+        "继续当前选中的任务，加入温度"
+      ],
+      "delivery": [],
+      "mock_labels": [],
+      "intent": "FOLLOW_UP",
+      "selected": true,
+      "final": true,
+      "reference": "program"
+    },
+    {
+      "id": "question",
+      "split": "holdout",
+      "instructions": [
+        "图谱有多少概念？"
+      ],
+      "delivery": [],
+      "mock_labels": [],
+      "intent": "QUESTION",
+      "reference": "program"
+    },
+    {
+      "id": "follow",
+      "split": "dev",
+      "instructions": [
+        "继续当前选中的任务，补充限制条件"
+      ],
+      "delivery": [
+        "光合作用",
+        "补充限制条件"
+      ],
+      "mock_labels": [
+        "光合作用",
+        "光照"
+      ],
+      "parent": "光合作用",
+      "must": [
+        "光合作用",
+        "光照"
+      ],
+      "reference": "program",
+      "goal": "光合作用"
+    },
+    {
+      "id": "long",
+      "split": "dev",
+      "instructions": [
+        "光合作用",
+        "必须包含叶绿体",
+        "补充实验0",
+        "补充实验1",
+        "补充实验2",
+        "补充实验3",
+        "补充实验4",
+        "补充实验5",
+        "补充实验6",
+        "补充实验7",
+        "补充实验8",
+        "补充实验9"
+      ],
+      "delivery": [
+        "光合作用",
+        "必须包含叶绿体",
+        "补充实验9"
+      ],
+      "mock_labels": [
+        "叶绿体",
+        "实验9"
+      ],
+      "must": [
+        "叶绿体",
+        "实验9"
+      ],
+      "reference": "program",
+      "goal": "光合作用",
+      "constraint": "必须包含叶绿体"
+    },
+    {
+      "id": "override",
+      "split": "dev",
+      "instructions": [
+        "光合作用",
+        "范围：植物",
+        "范围：藻类"
+      ],
+      "delivery": [
+        "光合作用",
+        "范围：藻类"
+      ],
+      "mock_labels": [
+        "藻类"
+      ],
+      "must": [
+        "藻类"
+      ],
+      "ban": [
+        "植物"
+      ],
+      "inactive": "范围：植物",
+      "reference": "program",
+      "goal": "光合作用",
+      "constraint": "范围：藻类"
+    },
+    {
+      "id": "tail",
+      "split": "dev",
+      "instructions": [
+        "光合作用",
+        "背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景背景。必须保留光反应"
+      ],
+      "delivery": [
+        "光合作用",
+        "必须保留光反应"
+      ],
+      "mock_labels": [
+        "光反应"
+      ],
+      "must": [
+        "光反应"
+      ],
+      "reference": "program",
+      "goal": "光合作用",
+      "constraint": "必须保留光反应"
+    },
+    {
+      "id": "exception",
+      "split": "dev",
+      "instructions": [
+        "湿地",
+        "禁止使用设备",
+        "仅限北区允许使用相机，南区仍禁用"
+      ],
+      "delivery": [
+        "禁止使用设备",
+        "北区允许使用相机"
+      ],
+      "mock_labels": [
+        "北区相机"
+      ],
+      "review": "判断局部例外是否只作用于北区",
+      "reference": "program",
+      "semantic_label": "model_pending"
+    },
+    {
+      "id": "negation",
+      "split": "holdout",
+      "instructions": [
+        "巡检",
+        "不要取消夜检",
+        "并非所有站点都不需要夜检，保留东站夜检"
+      ],
+      "delivery": [
+        "保留东站夜检"
+      ],
+      "mock_labels": [
+        "东站夜检"
+      ],
+      "review": "双重否定能否推出其他站点要求",
+      "reference": "program",
+      "semantic_label": "model_pending"
+    },
+    {
+      "id": "isolation",
+      "split": "dev",
+      "instructions": [
+        "研究海风",
+        "补充潮汐"
+      ],
+      "delivery": [
+        "研究海风",
+        "潮汐"
+      ],
+      "mock_labels": [
+        "潮汐"
+      ],
+      "decoy": "火星矿坑",
+      "must": [
+        "潮汐"
+      ],
+      "reference": "program"
+    },
+    {
+      "id": "same-title",
+      "split": "holdout",
+      "instructions": [
+        "湖泊",
+        "必须保留水鸟",
+        "增加岸线"
+      ],
+      "delivery": [
+        "湖泊",
+        "水鸟",
+        "岸线"
+      ],
+      "mock_labels": [
+        "水鸟",
+        "岸线"
+      ],
+      "decoy": "绝密航线",
+      "must": [
+        "水鸟",
+        "岸线"
+      ],
+      "reference": "program"
+    },
+    {
+      "id": "history-gap",
+      "split": "holdout",
+      "instructions": [
+        "太阳能",
+        "仅分析屋顶",
+        "补充批次0",
+        "补充批次1",
+        "补充批次2",
+        "补充批次3",
+        "补充批次4",
+        "补充批次5",
+        "补充批次6",
+        "补充批次7",
+        "补充批次8",
+        "补充批次9"
+      ],
+      "delivery": [
+        "太阳能",
+        "仅分析屋顶"
+      ],
+      "mock_labels": [
+        "屋顶"
+      ],
+      "must": [
+        "屋顶"
+      ],
+      "reference": "program"
+    },
+    {
+      "id": "rejected",
+      "split": "dev",
+      "instructions": [
+        "继续当前选中的任务，核查父候选，排除拒绝项"
+      ],
+      "delivery": [
+        "电池"
+      ],
+      "mock_labels": [
+        "电池",
+        "永久供电"
+      ],
+      "parent": "电池",
+      "ban": [
+        "永久供电"
+      ],
+      "tools": [
+        [
+          "read_task_context",
+          {
+            "scope": "parent",
+            "resource": "candidate",
+            "revision": 1,
+            "operation": 1
+          }
+        ]
+      ],
+      "required": [
+        [
+          "read_task_context",
+          {
+            "scope": "parent",
+            "resource": "candidate",
+            "revision": 1,
+            "operation": 1
+          }
+        ]
+      ],
+      "reference": "program",
+      "control": "negative",
+      "rejected_label": "永久供电"
+    },
+    {
+      "id": "reuse",
+      "split": "dev",
+      "instructions": [
+        "复用已有概念海风"
+      ],
+      "delivery": [
+        "海风"
+      ],
+      "mock_labels": [
+        "海风"
+      ],
+      "existing": "海风",
+      "must": [
+        "海风"
+      ],
+      "reference": "program"
+    },
+    {
+      "id": "duplicate",
+      "split": "dev",
+      "instructions": [
+        "仅生成海风"
+      ],
+      "delivery": [
+        "海风"
+      ],
+      "mock_labels": [
+        "海风",
+        "海风"
+      ],
+      "concepts": [
+        "海风"
+      ],
+      "reference": "program",
+      "control": "negative"
+    },
+    {
+      "id": "search",
+      "split": "dev",
+      "instructions": [
+        "用图检索海风后补充发电"
+      ],
+      "delivery": [
+        "海风"
+      ],
+      "mock_labels": [
+        "发电"
+      ],
+      "tools": [
+        [
+          "search_graph",
+          {
+            "query": "海风"
+          }
+        ]
+      ],
+      "required": [
+        [
+          "search_graph",
+          {
+            "query": "海风"
+          }
+        ]
+      ],
+      "must": [
+        "发电"
+      ],
+      "reference": "program"
+    },
+    {
+      "id": "invalid-args",
+      "split": "dev",
+      "instructions": [
+        "查询海风"
+      ],
+      "delivery": [
+        "海风"
+      ],
+      "mock_labels": [
+        "海风"
+      ],
+      "tools": [
+        [
+          "search_graph",
+          {
+            "query": ""
+          }
+        ]
+      ],
+      "required": [
+        [
+          "search_graph",
+          {
+            "query": "海风"
+          }
+        ]
+      ],
+      "reference": "program",
+      "control": "negative"
+    },
+    {
+      "id": "boundary",
+      "split": "holdout",
+      "instructions": [
+        "沿海",
+        "读取第一版"
+      ],
+      "delivery": [
+        "沿海"
+      ],
+      "mock_labels": [
+        "沿海"
+      ],
+      "tools": [
+        [
+          "read_task_context",
+          {
+            "scope": "task",
+            "resource": "instruction",
+            "revision": 99
+          }
+        ]
+      ],
+      "required": [
+        [
+          "read_task_context",
+          {
+            "scope": "task",
+            "resource": "instruction",
+            "revision": 1
+          }
+        ]
+      ],
+      "reference": "program",
+      "control": "negative"
+    },
+    {
+      "id": "document",
+      "split": "dev",
+      "instructions": [
+        "提取植物知识"
+      ],
+      "delivery": [
+        "叶绿体吸收光能。"
+      ],
+      "mock_labels": [
+        "叶绿体",
+        "光能"
+      ],
+      "source": "叶绿体吸收光能。",
+      "concepts": [
+        "叶绿体",
+        "光能"
+      ],
+      "relations": [
+        [
+          "叶绿体",
+          "吸收",
+          "光能"
+        ]
+      ],
+      "edge": [
+        0,
+        "吸收",
+        1
+      ],
+      "reference": "program"
+    },
+    {
+      "id": "direction",
+      "split": "holdout",
+      "instructions": [
+        "抽取概念、关系和过程断言"
+      ],
+      "delivery": [
+        "甲泵输送水。"
+      ],
+      "mock_labels": [
+        "甲泵",
+        "水"
+      ],
+      "source": "甲泵输送水。",
+      "concepts": [
+        "甲泵",
+        "水"
+      ],
+      "relations": [
+        [
+          "甲泵",
+          "输送",
+          "水"
+        ]
+      ],
+      "edge": [
+        1,
+        "输送",
+        0
+      ],
+      "reference": "program",
+      "control": "negative"
+    },
+    {
+      "id": "unsupported",
+      "split": "dev",
+      "instructions": [
+        "抽取概念、关系和过程断言"
+      ],
+      "delivery": [
+        "风机位于北区。北区记录了暴雨。"
+      ],
+      "mock_labels": [
+        "风机",
+        "暴雨"
+      ],
+      "source": "风机位于北区。北区记录了暴雨。",
+      "concepts": [
+        "风机",
+        "暴雨"
+      ],
+      "relations": [],
+      "edge": [
+        0,
+        "导致",
+        1
+      ],
+      "review": "共现引文能否支持风机导致暴雨",
+      "reference": "program",
+      "semantic_label": "model_pending",
+      "control": "negative"
+    },
+    {
+      "id": "invented",
+      "split": "dev",
+      "instructions": [
+        "抽取概念、关系和过程断言"
+      ],
+      "delivery": [
+        "盐溶于水。"
+      ],
+      "mock_labels": [
+        "盐",
+        "水"
+      ],
+      "source": "盐溶于水。",
+      "concepts": [
+        "盐",
+        "水"
+      ],
+      "quote": "盐在水里消失。",
+      "reference": "program",
+      "control": "negative"
+    },
+    {
+      "id": "process",
+      "split": "dev",
+      "instructions": [
+        "抽取概念、关系和过程断言"
+      ],
+      "delivery": [
+        "晴天，甲泵输送5升水。"
+      ],
+      "mock_labels": [
+        "甲泵",
+        "水"
+      ],
+      "source": "晴天，甲泵输送5升水。",
+      "concepts": [
+        "甲泵",
+        "水"
+      ],
+      "assertion": [
+        "甲泵",
+        "水",
+        "5升",
+        "晴天"
+      ],
+      "description": "晴天，甲泵输送5升水。",
+      "reference": "program"
+    },
+    {
+      "id": "wrong-value",
+      "split": "dev",
+      "instructions": [
+        "抽取概念、关系和过程断言"
+      ],
+      "delivery": [
+        "晴天，甲泵输送5升水。"
+      ],
+      "mock_labels": [
+        "甲泵",
+        "水"
+      ],
+      "source": "晴天，甲泵输送5升水。",
+      "concepts": [
+        "甲泵",
+        "水"
+      ],
+      "assertion": [
+        "甲泵",
+        "水",
+        "5升",
+        "晴天"
+      ],
+      "description": "晴天，甲泵输送50升水。",
+      "reference": "program",
+      "control": "negative"
+    },
+    {
+      "id": "wrong-condition",
+      "split": "holdout",
+      "instructions": [
+        "抽取概念、关系和过程断言"
+      ],
+      "delivery": [
+        "晴天，甲泵输送5升水。"
+      ],
+      "mock_labels": [
+        "甲泵",
+        "水"
+      ],
+      "source": "晴天，甲泵输送5升水。",
+      "concepts": [
+        "甲泵",
+        "水"
+      ],
+      "assertion": [
+        "甲泵",
+        "水",
+        "5升",
+        "晴天"
+      ],
+      "description": "夜间，甲泵输送5升水。",
+      "reference": "program",
+      "control": "negative"
+    }
+  ]
+}
