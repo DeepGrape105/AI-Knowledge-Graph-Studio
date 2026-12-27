@@ -9,7 +9,7 @@ declare global {
 }
 
 interface CustomNodeProps {
-  data: { label: string; collapsed?: boolean; childCount?: number; hasChildren?: boolean; readOnly?: boolean;
+  data: { label: string; studioCandidate?: boolean; assertion?: boolean; collapsed?: boolean; childCount?: number; hasChildren?: boolean; readOnly?: boolean;
     onToggleCollapse?: (id: string) => void; v1Editable?: boolean };
   selected: boolean;
   id: string;
@@ -143,10 +143,13 @@ const CustomNodeComponent = ({ data, selected, id }: CustomNodeProps) => {
       ref={nodeRef}
       style={{
         background: '#FFFFFF',
-        border: selected ? '1.5px solid #FF9F0A' : '1px solid #E5E5EA',
+        border: data.studioCandidate ? (data.assertion ? '1.5px dashed #8257bd' : '1.5px dashed #088375')
+          : selected ? '1.5px solid #FF9F0A' : '1px solid #E5E5EA',
         borderRadius: 10,
         padding: '8px 16px',
         minWidth: 70,
+        maxWidth: 204,
+        overflowWrap: 'anywhere',
         textAlign: 'center',
         position: 'relative',
         boxShadow: isHovered ? '0 2px 8px rgba(0,0,0,0.08)' : '0 1px 2px rgba(0,0,0,0.04)',

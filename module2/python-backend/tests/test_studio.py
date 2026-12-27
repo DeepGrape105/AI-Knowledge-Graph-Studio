@@ -1313,3 +1313,76 @@ async def test_live_provider_tools_and_evidence(f):
     url, body = f.finalize(task)
     response = await f.client.post(url, json=body)
     assert response.status_code == 200 and response.json()["knowledge_revision"] == 2, response.text
+
+@scenario
+async def test_regenerate_live_candidate(f):
+    await f.submit("脑暴：光伏发电")
+    assert await run_once(f.sessions, f.worker)
+    state = await f.state()
+    old = state["tasks"][0]
+    assert old["base_knowledge_revision"] == state["knowledge_revision"] == 0
+    regenerate = f.url + "/changesets/" + old["change_set_id"] + "/regenerate"
+    assert (await f.client.post(regenerate)).status_code == 409
+    stream = event_stream(f.sessions, f.chat, int(state["cursor"]), time.time() + 10, scope=(f.graph, f.owner))
+    async with asyncio.timeout(5):
+        assert "event: knowledge_revision\ndata: 0" in await anext(stream)
+        create = await f.client.post(f"/api/graph/v1/{f.graph}/concepts",
+                                     json={"label": "新概念", "expectedKnowledgeRevision": 0})
+        assert create.status_code == 200, create.text
+        frame = await anext(stream)
+        while frame.startswith(":"):
+            frame = await anext(stream)
+        assert frame == "event: knowledge_revision\ndata: 1\n\n"
+    await stream.aclose()
+    url, body = f.finalize(old)
+    assert (await f.client.post(url, json=body)).json()["code"] == "STALE_KNOWLEDGE"
+    pair = await asyncio.gather(f.client.post(regenerate), f.client.post(regenerate))
+    assert all(reply.status_code == 200 and reply.json()["revision"] == 2 for reply in pair)
+    assert await run_once(f.sessions, f.worker)
+    current = await f.state()
+    task = current["tasks"][0]
+    assert task["status"] == "REVIEW" and task["id"] == old["id"]
+    assert task["change_set_id"] != old["change_set_id"] and task["base_knowledge_revision"] == 1
+    assert len(current["messages"]) == len(state["messages"])
+    assert (await f.client.post(url, json=body)).status_code == 409
+    url, body = f.finalize(task)
+    applied = await f.client.post(url, json=body)
+    assert applied.status_code == 200 and applied.json()["knowledge_revision"] == 2
+    assert (await f.client.post(regenerate)).status_code == 200
+    assert (await f.state())["tasks"][0]["status"] == "FINALIZED"
+
+
+@scenario
+async def test_regenerate_document_and_restore(f):
+    response = await f.client.post(f.url + "/attachments",
+        data={"request_id": str(uuid4()), "content": "提取设备与用途"},
+        files={"attachment": ("source.md", "电池用于储能。".encode(), "text/markdown")})
+    assert response.status_code == 200
+    assert await run_once(f.sessions, f.worker)
+    old = (await f.state())["tasks"][0]
+    async def edit(revision):
+        result = await f.client.post(f"/api/graph/v1/{f.graph}/concepts",
+            json={"label": f"独立概念{revision}", "expectedKnowledgeRevision": revision})
+        assert result.status_code == 200, result.text
+    await edit(0)
+    assert (await f.client.post(f"{f.url}/changesets/{old['change_set_id']}/regenerate")).status_code == 200
+    assert await run_once(f.sessions, f.worker)
+    new = (await f.state())["tasks"][0]
+    assert new["status"] == "REVIEW" and new["revision"] == 2 and new["base_knowledge_revision"] == 1
+    assert new["operations"][0]["evidence"][0]["quote"] == "电池用于储能。"
+    await f.submit("脑暴：人工智能")
+    assert await run_once(f.sessions, f.worker)
+    task = (await f.state())["tasks"][0]
+    url, body = f.finalize(task)
+    assert (await f.client.post(url, json=body)).status_code == 200
+    restore = await f.client.post(f"{f.url}/restore/{task['change_set_id']}", params={"request_id": str(uuid4())})
+    assert restore.status_code == 200
+    await edit(2)
+    result = await f.client.post(f"{f.url}/changesets/{restore.json()['change_set_id']}/regenerate")
+    assert result.status_code == 200, result.text
+    fresh = (await f.state())["tasks"][0]
+    assert fresh["intent"] == "RESTORE" and fresh["revision"] == 2 and fresh["base_knowledge_revision"] == 3
+    url, body = f.finalize(fresh)
+    applied = await f.client.post(url, json=body)
+    assert applied.status_code == 200, applied.text
+    assert applied.json()["knowledge_revision"] == 4

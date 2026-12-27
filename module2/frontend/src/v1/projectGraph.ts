@@ -16,7 +16,8 @@ const relationColor = (category: string): string => ({
 } as Record<string, string>)[category] ?? '#64748b';
 
 /** Deterministic SCC layering: cycles share a rank; edges between ranks point right. */
-export function leftToRightLayout(concepts: readonly Concept[], relations: readonly Relation[]): Map<string, { x: number; y: number }> {
+export function leftToRightLayout(concepts: readonly Pick<Concept, 'id'>[],
+  relations: readonly Pick<Relation, 'sourceConceptId' | 'targetConceptId'>[]): Map<string, { x: number; y: number }> {
   const ids = concepts.map(c => c.id).sort();
   const known = new Set(ids);
   const outgoing = new Map(ids.map(id => [id, [] as string[]]));

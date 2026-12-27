@@ -11,6 +11,8 @@ import { setVerifiedUserId } from './utils/privateStorage';
 import { nodeDetailCache } from './services/nodeDetailCache';
 import { RecoveryLogin } from './components/RecoveryLogin';
 
+import './studio.css';
+
 function App() {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
@@ -115,13 +117,7 @@ function App() {
   return (
     <ErrorBoundary>
       <ReactFlowProvider>
-        {isRecoveryMode && verifiedUser && (
-          <button type="button" onClick={endRecoverySession}
-            className="fixed right-4 top-4 z-50 rounded bg-stone-800 px-3 py-2 text-white">
-            退出登录
-          </button>
-        )}
-        <GraphWorkspace />
+        <GraphWorkspace user={isRecoveryMode ? verifiedUser?.username : undefined} onLogout={endRecoverySession} />
       </ReactFlowProvider>
     </ErrorBoundary>
   );

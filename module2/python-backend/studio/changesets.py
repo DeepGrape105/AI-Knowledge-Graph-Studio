@@ -92,7 +92,7 @@ async def finalize(db, graph_id, chat_id, owner, candidate_id, body):
     if approved:
         check_approvals(approved, decisions)
         if revision != candidate["base_knowledge_revision"]:
-            raise Problem(409, "正式图谱已有新修订，请重新生成候选")
+            raise Problem(409, "正式图谱已有新修订，请重新生成候选", code="STALE_KNOWLEDGE")
         joint = candidate["intent"] == "RESTORE" and all("history_revision" in op for op in approved)
         if joint:
             await graph_restore.verify_entities(db, graph_id, approved)

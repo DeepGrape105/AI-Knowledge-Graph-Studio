@@ -209,7 +209,9 @@ async def propose(db, graph_id, owner, revision, body):
     planner = RestorePlanner(db, graph_id, revision, await state_at(db, graph_id, "KNOWLEDGE", revision),
                              await current_knowledge(db, graph_id))
     for item in objects:
-        await planner.include(item.entityKind, str(item.entityId), item.bindingIds)
+        selected = await planner.include(item.entityKind, str(item.entityId), item.bindingIds)
+        if selected:
+            selected["history_selected"] = True
     operations = await planner.expand()
     if not operations:
         raise Problem(409, "所选对象已与历史版本一致")

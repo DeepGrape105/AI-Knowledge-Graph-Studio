@@ -1,3 +1,5 @@
+import { ArrowRight, Eye, EyeOff, LockKeyhole, UserRound } from 'lucide-react';
+import { Brand, StudioArt } from './StudioArt';
 import { useState, type FormEvent } from 'react';
 
 interface Props {
@@ -7,6 +9,7 @@ interface Props {
 export function RecoveryLogin({ onLogin }: Props) {
   const [usernameOrEmail, setUsernameOrEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [visible, setVisible] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
 
@@ -18,7 +21,7 @@ export function RecoveryLogin({ onLogin }: Props) {
     try {
       await onLogin(usernameOrEmail.trim(), password);
     } catch {
-      setError('登录失败，请检查测试账号或稍后重试');
+      setError('登录失败，请检查账号和密码或稍后重试');
     } finally {
       setPassword('');
       setPending(false);
@@ -26,22 +29,29 @@ export function RecoveryLogin({ onLogin }: Props) {
   }
 
   return (
-    <main className="min-h-screen flex items-center justify-center bg-stone-50">
-      <form onSubmit={submit} className="w-full max-w-sm rounded-xl bg-white p-8 shadow" autoComplete="off">
-        <h1 className="mb-6 text-xl font-semibold">Knote 本地恢复环境</h1>
-        <label className="mb-4 block">
-          <span className="mb-1 block">测试用户名或邮箱</span>
-          <input className="w-full rounded border p-2" value={usernameOrEmail}
-            onChange={event => setUsernameOrEmail(event.target.value)} required autoComplete="off" />
-        </label>
-        <label className="mb-5 block">
-          <span className="mb-1 block">密码</span>
-          <input className="w-full rounded border p-2" type="password" value={password}
-            onChange={event => setPassword(event.target.value)} required autoComplete="off" />
-        </label>
-        {error && <p role="alert" className="mb-4 text-red-700">{error}</p>}
-        <button className="w-full rounded bg-emerald-700 p-2 text-white disabled:opacity-50" disabled={pending}>
-          {pending ? '登录中…' : '登录'}
+    <main className="kn-login">
+      <Brand />
+      <section>
+        <StudioArt />
+        <h1>让知识彼此连接</h1>
+        <p>从一个概念出发，构建你的知识图谱。</p>
+      </section>
+      <form onSubmit={submit}>
+        <h2>登录 Knote</h2>
+        <p>进入你的知识图谱工作台</p>
+        <label htmlFor="account">用户名或邮箱</label>
+        <div><UserRound size={18}/><input id="account" placeholder="请输入用户名或邮箱" value={usernameOrEmail}
+          onChange={event => setUsernameOrEmail(event.target.value)} required autoComplete="username" /></div>
+        <label htmlFor="password">密码</label>
+        <div><LockKeyhole size={18}/><input id="password" type={visible ? 'text' : 'password'} placeholder="请输入密码" value={password}
+          onChange={event => setPassword(event.target.value)} required autoComplete="current-password" />
+          <button type="button" aria-label={visible ? '隐藏密码' : '显示密码'} onClick={() => setVisible(!visible)}>
+            {visible ? <EyeOff size={18}/> : <Eye size={18}/>}
+          </button>
+        </div>
+        {error && <p role="alert">{error}</p>}
+        <button type="submit" className="kn-primary" disabled={pending}>
+          {pending ? '登录中…' : '登录'} <ArrowRight size={17}/>
         </button>
       </form>
     </main>

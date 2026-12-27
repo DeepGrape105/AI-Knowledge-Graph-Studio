@@ -53,7 +53,7 @@ async def exercise(f, ws):
     await wait("document.readyState==='complete' && location.protocol==='http:'")
     await js("""window.q=s=>document.querySelector(s);
       window.has=t=>document.body.innerText.includes(t);
-      window.btn=t=>[...document.querySelectorAll('button')].find(b=>b.innerText===t);
+      window.btn=t=>[...document.querySelectorAll('button')].find(b=>(b.textContent.trim()===t || b.getAttribute("aria-label")===t));
       window.fill=(s,v)=>{const input=q(s);Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input),'value').set.call(input,v);
         input.dispatchEvent(new Event('input',{bubbles:true}))};
       window.read=async path=>{const r=await fetch(path,{headers:{Authorization:'Bearer '+sessionStorage.getItem('knote_auth_token')}});
@@ -84,10 +84,13 @@ async def exercise(f, ws):
         await fill(".studio-chat textarea",content)
         await click("发送")
         await wait("!q('.studio-chat textarea').value || !!q('.studio-chat [role=alert]')")
-        await wait("has('候选审核 · 第 "+str(revision)+" 版')")
+        await wait("q('.review-panel h2')?.textContent.includes('第 "+str(revision)+" 版')")
     async def approve():
-        await click("全部批准")
-        await click("终结并应用")
+        if await js("!!btn('全部批准')"):
+            await click("全部批准")
+        else:
+            await click("批准")
+        await click("应用审核结果")
         await wait("!q('.studio-review') && has('已终结')")
     await send("脑暴：光伏发电",1)
     await send("补充当前任务的配电网",2)
@@ -107,11 +110,12 @@ async def exercise(f, ws):
     await js("q('.studio-catalog input').click()")
     await wait("btn('共享资料 (1/8)')")
     await send("脑暴：应急操作卡",1)
+    await click("更多审核工具")
     await click("原文对照与待核实字段")
     await wait("has('共享参考') && has('自动启动备用柴油发电机')")
     await approve()
     print("shared OK",flush=True)
-    await click("AI 聊天")
+    await click("返回图谱")
     await asyncio.sleep(1)
     await click("知识历史")
     await wait("q('#v1-history-revision')?.options.length>=3")

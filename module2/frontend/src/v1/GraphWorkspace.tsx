@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ReactFlow, { Background, Controls, useReactFlow, type Connection, type Edge, type Node } from 'reactflow';
 import { nodeTypes, edgeTypes } from '../flowConstants';
 import { RichTextEditor } from '../components/RichTextEditor';
-import { ToolbarFrame } from '../components/ToolbarFrame';
+import { Brand, StudioArt } from '../components/StudioArt';
+import { Plus, PanelLeft, SlidersHorizontal, History, Maximize, Undo2, Redo2, Ellipsis,
+  RefreshCw, LogOut, Workflow, FolderOpen, MousePointer2 } from 'lucide-react';
 import { getApiErrorMessage, graphV1Api, isApiConflict, isApiResultUnknown, pythonGraphService } from '../services/api';
 import { privateStorageKey } from '../utils/privateStorage';
 import { leftToRightLayout, projectGraph, type GraphProjection } from './projectGraph';
@@ -39,7 +41,13 @@ function readCreationIntent(): CreationIntent | null {
 
 const primaryStudio = import.meta.env.VITE_STUDIO_PRIMARY === '1';
 
-export function GraphWorkspace() {
+export function GraphWorkspace({ user, onLogout }: { user?: string; onLogout?: () => void }) {
+  const [drawer, setDrawer] = useState<'graphs' | 'properties' | null>(null);
+  const graphName = useRef<HTMLInputElement>(null);
+  const focusCreation = () => {
+    setDrawer('graphs');
+    requestAnimationFrame(() => graphName.current?.focus());
+  };
   const { fitView } = useReactFlow();
   const [graphs, setGraphs] = useState<DomainGraph[]>([]);
   const [graphId, setGraphId] = useState<string | null>(null);
@@ -53,11 +61,6 @@ export function GraphWorkspace() {
     setStudioPreview(operations.length ? { graphId: id, operations } : null);
   }, []);
   const appliedStudio = useCallback(() => setReloadKey(value => value + 1), []);
-  const locateStudio = useCallback(() => {
-    void fitView({ nodes: studioPreview?.operations.filter(op => op.kind.endsWith('_CONCEPT')
-      || op.kind.endsWith('_ASSERTION')).flatMap(op => [{ id: op.id }, ...(op.entity_id ? [{ id: op.entity_id }] : [])]),
-    duration: 250, padding: .3 });
-  }, [fitView, studioPreview]);
   const [loadingList, setLoadingList] = useState(true);
   const [creating, setCreating] = useState(false);
   const [createTitle, setCreateTitle] = useState('');
@@ -653,6 +656,7 @@ export function GraphWorkspace() {
     setCreateTitle('');
     closeReviewMode();
     graphIdRef.current = created.graph.id;
+    setDrawer(null);
     setGraphId(created.graph.id);
     setReloadKey(value => value + 1);
     setNotice('图谱已创建。');
@@ -1069,11 +1073,13 @@ export function GraphWorkspace() {
       previousPosition: previous });
   }, [enqueueEdit, edit.writer, historyMode, reviewMode, snapshot, projection]);
   const handleNodeClick = useCallback((_: unknown, node: Node) => {
+    if (node.data?.studioCandidate) return;
     if (node.data?.candidateOperationId) { selectCandidateOperation(String(node.data.candidateOperationId), false); return; }
     if (reviewMode || historyMode) return;
     setSelectedConceptId(node.id); setSelectedRelationId(null);
   }, [reviewMode, historyMode, selectCandidateOperation]);
   const handleEdgeClick = useCallback((_: unknown, edge: Edge) => {
+    if (edge.data?.studioCandidate) return;
     const operationId = edge.data?.candidateOperationId;
     if (operationId) selectCandidateOperation(String(operationId), false);
     else if (!reviewMode && !historyMode) { setSelectedRelationId(edge.id); setSelectedConceptId(null); }
@@ -1122,7 +1128,7 @@ export function GraphWorkspace() {
     const shortcuts = (event: KeyboardEvent) => {
       if (!(event.ctrlKey || event.metaKey) || event.altKey || historyMode || reviewMode) return;
       const target = event.target as HTMLElement | null;
-      if (target?.closest('input,textarea,[contenteditable="true"]')) return;
+      if (target?.closest('dialog,input,textarea,[contenteditable="true"]')) return;
       if (event.key.toLowerCase() === 'z' && !event.shiftKey && canUndoEdit) {
         event.preventDefault(); undoEdit();
       } else if ((event.key.toLowerCase() === 'y' || (event.key.toLowerCase() === 'z' && event.shiftKey))
@@ -1142,57 +1148,83 @@ export function GraphWorkspace() {
   [historicProjection, displayedProjection, selectedRelationId, historyMode]);
   const previewOperations = studioPreview && studioPreview.graphId === graphId && !historyMode && !reviewMode
     ? studioPreview.operations : null;
-  const canvasNodeIds = new Set(previewOperations ? canvasNodes.map(node => node.id) : []);
-  const canvasEdgeIds = new Set(previewOperations ? canvasEdges.map(edge => edge.id) : []);
-  const previewOrigin = canvasNodes.reduce((max, node) => Math.max(max, node.position.x + 250), 0);
-  const studioNodes: Node[] = (previewOperations ?? []).filter(op =>
-    !canvasNodeIds.has(op.id) && (op.kind === 'CREATE_CONCEPT' || op.kind.endsWith('_ASSERTION')
-      || op.kind === 'RESTORE_CONCEPT' && !canvasNodeIds.has(op.entity_id ?? '')))
-    .map((op, index) => ({ id: op.id, type: 'default', data: { label: op.label },
-      position: { x: previewOrigin + (index % 3) * 210, y: Math.floor(index / 3) * 105 },
-      draggable: false, connectable: false, selectable: false,
-      style: op.kind.endsWith('_ASSERTION')
-        ? { border: '2px dashed #7545a1', background: '#f4edff', color: '#562b7c' }
-        : { border: '2px dashed #4675b8', background: '#edf5ff', color: '#173f71' } }));
-  const boundEntities = new Map(previewOperations?.flatMap(op => op.kind.startsWith('BIND') && op.entity_id
-    ? [[op.id, op.entity_id] as const] : []));
-  const studioEdges: Edge[] = (previewOperations ?? []).flatMap(op =>
-    (op.kind === 'CREATE_RELATION' || op.kind === 'RESTORE_RELATION') && !canvasEdgeIds.has(op.id)
-    && !canvasEdgeIds.has(op.entity_id ?? '') && op.source && op.target ? [{
-      id: op.id, source: boundEntities.get(op.source) ?? op.source,
-      target: boundEntities.get(op.target) ?? op.target, label: op.label, selectable: false,
-      style: { stroke: '#4675b8', strokeDasharray: '5 4' },
-    }] : []);
-  for (const operation of previewOperations ?? []) {
-    for (const participant of operation.participants ?? []) {
-      const target = participant.concept_operation
-        ? boundEntities.get(participant.concept_operation) ?? participant.concept_operation : participant.concept_id;
-      if (!target) continue;
-      studioEdges.push({ id: `assertion-participant:${operation.id}:${participant.id}`, source: operation.id,
-        target,
-        label: participant.role, focusable: false, style: { stroke: '#7545a1', strokeDasharray: '5 4' } });
+  // Share one projection between the editable canvas and the read-only chat window.
+  const { nodes: viewNodes, edges: viewEdges } = useMemo(() => {
+    if (!previewOperations) return { nodes: canvasNodes, edges: canvasEdges };
+    const canvasNodeIds = new Set(canvasNodes.map(node => node.id));
+    const canvasEdgeIds = new Set(canvasEdges.map(edge => edge.id));
+    const previewOrigin = canvasNodes.reduce((max, node) =>
+      Math.max(max, node.position.x + Math.min(204, Math.max(80, node.data.label.length * 14 + 36)) + 74), 0);
+    const candidates = previewOperations.filter(op =>
+      !canvasNodeIds.has(op.id) && (op.kind === 'CREATE_CONCEPT' || op.kind.endsWith('_ASSERTION')
+        || op.kind === 'RESTORE_CONCEPT' && !canvasNodeIds.has(op.entity_id ?? '')));
+    const boundEntities = new Map(previewOperations.flatMap(op => op.kind.startsWith('BIND') && op.entity_id
+      ? [[op.id, op.entity_id] as const] : []));
+    const studioEdges: Edge[] = previewOperations.flatMap(op =>
+      (op.kind === 'CREATE_RELATION' || op.kind === 'RESTORE_RELATION') && !canvasEdgeIds.has(op.id)
+      && !canvasEdgeIds.has(op.entity_id ?? '') && op.source && op.target ? [{
+        id: op.id, source: boundEntities.get(op.source) ?? op.source,
+        target: boundEntities.get(op.target) ?? op.target, label: op.label, focusable: false,
+        sourceHandle: 'right', targetHandle: 'left', data: { studioCandidate: true },
+        style: { stroke: '#398b80', strokeDasharray: '5 4' },
+      }] : []);
+    for (const operation of previewOperations) {
+      for (const participant of operation.participants ?? []) {
+        const target = participant.concept_operation
+          ? boundEntities.get(participant.concept_operation) ?? participant.concept_operation : participant.concept_id;
+        if (!target) continue;
+        studioEdges.push({ id: `assertion-participant:${operation.id}:${participant.id}`, source: operation.id,
+          target,
+          label: participant.role, focusable: false,
+          sourceHandle: 'right', targetHandle: 'left', data: { studioCandidate: true }, style: { stroke: '#7545a1', strokeDasharray: '5 4' } });
+      }
     }
-  }
-  const removedEntities = new Set(previewOperations?.flatMap(op =>
-    op.kind.startsWith('DELETE') && op.entity_id ? [op.entity_id] : []));
+    const removedEntities = new Set(previewOperations.flatMap(op =>
+      op.kind.startsWith('DELETE') && op.entity_id ? [op.entity_id] : []));
 
-  return <div className="v1-workspace">
-    <ToolbarFrame style={{ left: 292 }}>
-      <strong>知识图谱工作台</strong>
-      <span className="v1-toolbar-title">{snapshot?.graph.title ?? '选择图谱'}</span>
+    const positions = leftToRightLayout(candidates, studioEdges.map(edge => ({
+      sourceConceptId: edge.source, targetConceptId: edge.target,
+    })));
+    const studioNodes: Node[] = candidates.map(op => {
+      const point = positions.get(op.id)!;
+      return {
+        id: op.id, type: 'custom', className: 'studio-candidate',
+        position: { x: previewOrigin + point.x, y: point.y },
+        data: { label: op.label, readOnly: true, hasChildren: false, studioCandidate: true,
+          assertion: op.kind.endsWith('_ASSERTION') },
+        draggable: false, connectable: false, selectable: false,
+      };
+    });
+    const nodes = [...canvasNodes.map(node => removedEntities.has(node.id)
+      ? { ...node, style: { ...node.style, outline: '2px dashed #a13d36', opacity: .65 } } : node),
+      ...studioNodes];
+    const ids = new Set(nodes.map(node => node.id));
+    const edges = [...canvasEdges.map(edge => removedEntities.has(edge.id)
+      ? { ...edge, data: { ...edge.data, color: '#a13d36' }, style: { ...edge.style, stroke: '#a13d36', strokeDasharray: '5 4' } } : edge),
+      ...studioEdges.filter(edge => ids.has(edge.source) && ids.has(edge.target))];
+    return { nodes, edges };
+  }, [canvasNodes, canvasEdges, previewOperations]);
+
+  return <div className="v1-workspace" data-drawer={drawer} onKeyDown={event => {
+    if (event.key === 'Escape') setDrawer(null);
+  }}>
+    <header className="kn-header">
+      <button className="kn-mobile" aria-label="我的图谱" onClick={() => setDrawer('graphs')}><PanelLeft size={18}/></button>
+      <strong className="v1-toolbar-title">{snapshot?.graph.title ?? '知识图谱工作台'}</strong>
+      {snapshot && <>
       <span className="v1-version">知识 {edit.confirmed?.graph.knowledgeRevision ?? '—'} · 笔记 {edit.confirmed?.graph.annotationRevision ?? '—'} · 视图 {edit.confirmed?.graph.viewRevision ?? '—'}</span>
       <span className={`v1-save-status v1-save-status--${edit.status}`} role="status">
         {({ loading: '读取中', saved: '已保存', pending: '待保存', saving: '正在保存', failed: '保存失败', conflict: '版本冲突', readonly: '只读标签页' })[edit.status]}
       </span>
-      <button type="button" onClick={createConcept} disabled={!snapshot || !edit.writer || historyMode || reviewMode}>新增概念</button>
-      {pythonGraphService && <>
-        <button type="button" onClick={() => void changeGraph(false)}
-          disabled={!snapshot || !edit.writer || edit.status !== 'saved' || dirtyProperties || changingGraph}>重命名图谱</button>
-        <button type="button" onClick={() => void changeGraph(true)}
-          disabled={!snapshot || !edit.writer || edit.status !== 'saved' || dirtyProperties || changingGraph}>移入回收站</button>
-      </>}
-      <button type="button" onClick={edit.undo} disabled={!edit.canUndo}>撤销</button>
-      <button type="button" onClick={edit.redo} disabled={!edit.canRedo}>重做</button>
+      <button type="button" className="kn-primary" onClick={createConcept} disabled={!snapshot || !edit.writer || historyMode || reviewMode}><Plus size={16}/>新增概念</button>
+      <button type="button" onClick={edit.undo} disabled={!edit.canUndo} aria-label="撤销" title="撤销"><Undo2 size={17}/></button>
+      <button type="button" onClick={edit.redo} disabled={!edit.canRedo} aria-label="重做" title="重做"><Redo2 size={17}/></button>
+      <button type="button" onClick={() => { setDrawer('properties'); setHistoryMode(true); closeReviewMode(); setDocumentOpen(false); }}
+        disabled={!snapshot || historyMode} aria-label="知识历史" title="知识历史"><History size={17}/><span>知识历史</span></button>
+      <button type="button" onClick={() => fitView({ duration: 250, padding: .18 })} disabled={!snapshot} aria-label="适配画布" title="适配画布"><Maximize size={16}/></button>
+      <button popoverTarget="graph-actions" aria-label="更多操作" title="更多操作"><Ellipsis size={19}/></button>
+      <button className="kn-mobile" aria-label="筛选与属性" onClick={() => setDrawer('properties')}><SlidersHorizontal size={17}/></button>
+      {!primaryStudio && <div className="kn-legacy">
       {!primaryStudio && <>
         <input className="v1-explore-input" aria-label="探索概念" value={exploreQuery}
           onChange={event => setExploreQuery(event.target.value)} placeholder="输入概念开始探索" maxLength={240}
@@ -1207,10 +1239,11 @@ export function GraphWorkspace() {
           审查候选{changeSets.length ? ` (${changeSets.length})` : ''}
         </button>
       </>}
-      <button type="button" onClick={() => { setHistoryMode(true); closeReviewMode(); setDocumentOpen(false); }}
-        disabled={!snapshot || historyMode}>知识历史</button>
+      </div>}
+      <div popover="auto" id="graph-actions" onClick={event => {
+        if ((event.target as Element).closest('button')) event.currentTarget.hidePopover();
+      }}>
       <button type="button" onClick={() => { setFocusId(null); setCollapsedIds(new Set()); setSearch(''); setNotice(null); }}>重置视图</button>
-      <button type="button" onClick={() => fitView({ duration: 250, padding: .18 })} disabled={!snapshot}>适配画布</button>
       <button type="button" onClick={() => rearrange('local')}
         disabled={!snapshot || !selectedConceptId || !edit.writer || edit.status !== 'saved' || historyMode || reviewMode}>邻域重排</button>
       <button type="button" onClick={() => rearrange('whole')}
@@ -1219,33 +1252,45 @@ export function GraphWorkspace() {
         if (!dirtyProperties || window.confirm('属性编辑尚未保存。确定重新读取吗？'))
           setReloadKey(value => value + 1);
       }} disabled={!graphId}>重新读取</button>
-    </ToolbarFrame>
-
-    <aside className="v1-sidebar">
-      <h1>图谱</h1>
-      <p>正式知识与显示视图分开保存</p>
-      <div className="v1-create">
-        <label htmlFor="v1-graph-title">新图谱名称</label>
-        <input id="v1-graph-title" value={creationIntent?.title ?? createTitle}
-          onChange={event => setCreateTitle(event.target.value)} disabled={creating || !!creationIntent}
-          placeholder="输入名称" />
-        <button type="button" onClick={createGraph} disabled={creating || !(creationIntent?.title ?? createTitle.trim())}>
-          {creationIntent ? '重试创建' : '创建空图谱'}
-        </button>
+      {pythonGraphService && <>
+        <button type="button" onClick={() => void changeGraph(false)}
+          disabled={!snapshot || !edit.writer || edit.status !== 'saved' || dirtyProperties || changingGraph}>重命名图谱</button>
+        <button type="button" className="kn-danger" onClick={() => void changeGraph(true)}
+          disabled={!snapshot || !edit.writer || edit.status !== 'saved' || dirtyProperties || changingGraph}>移入回收站</button>
+      </>}
       </div>
-      <button type="button" className="v1-refresh" onClick={() => refreshList().catch(reason => setError(getApiErrorMessage(reason)))}>
-        刷新列表
-      </button>
+      </>}
+    </header>
+    {drawer && <button className="kn-shade" aria-label="关闭侧栏" onClick={() => setDrawer(null)}/>}
+    <aside className="v1-sidebar">
+      <Brand />
+      <form className="v1-create" onSubmit={event => { event.preventDefault(); void createGraph(); }}>
+        <label htmlFor="v1-graph-title">新图谱名称</label>
+        <input ref={graphName} id="v1-graph-title" value={creationIntent?.title ?? createTitle}
+          onChange={event => setCreateTitle(event.target.value)} disabled={creating || !!creationIntent}
+          placeholder="例如，机器学习笔记" />
+        <button className="kn-primary" type="submit" disabled={creating || !(creationIntent?.title ?? createTitle.trim())}>
+          <Plus size={16}/>{creating ? '创建中…' : creationIntent ? '重试创建' : '创建空图谱'}
+        </button>
+      </form>
+      <div className="kn-list-title"><FolderOpen size={17}/>我的图谱 <small>{graphs.length}</small>
+      <button type="button" title="刷新列表" aria-label="刷新列表" className="v1-refresh" onClick={() => refreshList().catch(reason => setError(getApiErrorMessage(reason)))}>
+        <RefreshCw size={15}/>
+      </button></div>
       {loadingList && <p>正在加载图谱…</p>}
-      {!loadingList && graphs.length === 0 && <p>还没有 V1 图谱。</p>}
+      {!loadingList && graphs.length === 0 && <p>创建的图谱会显示在这里。</p>}
       <ul className="v1-graph-list">
         {graphs.map(graph => <li key={graph.id}>
           <button type="button" className={graph.id === graphId ? 'active' : ''}
-            onClick={() => navigateGraph(graph.id)}>
+            onClick={() => { navigateGraph(graph.id); setDrawer(null); }}>
+            <Workflow size={16}/>
             <span>{graph.title}</span><small>{graph.boxState === 'DRAFT' ? '草稿' : '脑暴'}</small>
           </button>
         </li>)}
       </ul>
+      {user && <footer><b>{user.slice(0,1).toUpperCase()}</b><span>{user}</span>
+        <button onClick={onLogout} title="退出登录" aria-label="退出登录"><LogOut size={17}/></button>
+      </footer>}
     </aside>
 
     <main className="v1-canvas">
@@ -1279,17 +1324,17 @@ export function GraphWorkspace() {
           }).catch(reason => setError(getApiErrorMessage(reason)));
         }} onDismiss={() => setAgentRun(null)} />}
       {edit.status === 'loading' && !snapshot && <div className="v1-empty">正在读取完整图谱…</div>}
-      {edit.status !== 'loading' && !snapshot && <div className="v1-empty">选择图谱查看知识，或创建一张空图谱。</div>}
+      {!loadingList && edit.status !== 'loading' && !snapshot && <div className="kn-welcome">
+        <StudioArt/>
+        <h1>{graphs.length ? '打开一张知识图谱' : '创建你的第一张知识图谱'}</h1>
+        <p>{graphs.length ? '从列表中选择已有图谱，或创建一张新图谱。' : '添加概念、连接关系，或与 AI 一起梳理想法。'}</p>
+        <button className="kn-primary" onClick={focusCreation}><Plus size={17}/>新建图谱</button>
+      </div>}
       {snapshot && projection && displayedProjection && <>
         <div className="v1-canvas-summary">{historyMode && historySnapshot ? `历史只读 V${historyRevision} · ` : ''}完整知识：{historicProjection?.totalConcepts ?? projection.totalConcepts} 个概念、{historicProjection?.totalRelations ?? projection.totalRelations} 条关系 · 当前可见：{historicProjection?.nodes.length ?? projection.nodes.length} 个概念、{historicProjection?.edges.length ?? projection.edges.length} 条关系
           {reviewMode && changeSet && ` · 候选预览：${displayedProjection.candidateNodeIds.size} 节点、${displayedProjection.candidateEdgeIds.size} 关系`}</div>
         <ReactFlow key={snapshot.graph.id}
-          nodes={previewOperations ? [...canvasNodes.map(node => removedEntities.has(node.id)
-            ? { ...node, style: { ...node.style, outline: '2px dashed #a13d36', opacity: .65 } } : node),
-          ...studioNodes] : canvasNodes}
-          edges={previewOperations ? [...canvasEdges.map(edge => removedEntities.has(edge.id)
-            ? { ...edge, style: { ...edge.style, stroke: '#a13d36', strokeDasharray: '5 4' } } : edge),
-          ...studioEdges] : canvasEdges}
+          nodes={viewNodes} edges={viewEdges}
           nodeTypes={nodeTypes} edgeTypes={edgeTypes} fitView
           nodesDraggable={edit.writer && !historyMode && !reviewMode}
           nodesConnectable={edit.writer && !historyMode && !reviewMode}
@@ -1297,15 +1342,22 @@ export function GraphWorkspace() {
           deleteKeyCode={null}
           onNodeDragStop={handleNodeDragStop} onNodeClick={handleNodeClick}
           onEdgeClick={handleEdgeClick} onPaneClick={handlePaneClick}>
-          <Background /><Controls showInteractive={false} />
+          <Background color="#c7dbd6" gap={22} /><Controls showInteractive={false} />
         </ReactFlow>
+        {!snapshot.concepts.length && !previewOperations && !historyMode && !reviewMode &&
+          <div className="kn-welcome kn-start">
+            <StudioArt/><h2>从一个概念开始</h2>
+            <p>添加第一个节点，或打开「AI 聊天」探索主题。</p>
+            <button className="kn-primary" disabled={!edit.writer} onClick={createConcept}><Plus size={16}/>添加第一个概念</button>
+          </div>}
       </>}
       {import.meta.env.VITE_STUDIO_PYTHON === '1' && graphId
         && <StudioChat key={`${graphId}:${historyTarget?.task_id ?? ''}`} graphId={graphId} initialTarget={historyTarget}
+          knowledgeRevision={edit.confirmed?.graph.id === graphId ? edit.confirmed.graph.knowledgeRevision : undefined}
           canApply={snapshot?.graph.id === graphId && edit.writer && edit.status === 'saved'
             && !edit.pending.length && !dirtyProperties
             && !historyMode && !reviewMode}
-          onPreview={previewStudio} onApplied={appliedStudio} onLocate={locateStudio} />}
+          onPreview={previewStudio} onApplied={appliedStudio} nodes={viewNodes} edges={viewEdges} />}
     </main>
 
     {snapshot && historyMode && graphId ? <HistoryPanel graphId={graphId} current={snapshot}
@@ -1332,6 +1384,7 @@ export function GraphWorkspace() {
       onReview={reviewSemantics} onApply={applyChangeSet}
       onReload={() => graphId && refreshChangeSets(graphId, reviewContext.current.changeSetId).catch(reason => setError(getApiErrorMessage(reason)))}
       onExit={closeReviewMode} /> : snapshot && <aside className="v1-inspector">
+      <h2>图谱属性</h2>
       <label htmlFor="v1-search">筛选概念</label>
       <input id="v1-search" value={search} onChange={event => setSearch(event.target.value)}
         placeholder="按名称或定义搜索" />
@@ -1395,7 +1448,8 @@ export function GraphWorkspace() {
         </select>
         <button type="button" onClick={saveRelation} disabled={!edit.writer}>保存关系</button>
         <button type="button" onClick={() => { edit.enqueue({ kind: 'deleteRelation', id: selectedRelation.id }); setSelectedRelationId(null); }} disabled={!edit.writer}>删除关系</button>
-      </> : <p>选中节点或关系可编辑属性。拖动节点保存坐标，连接节点 Handle 创建关系。</p>}
+      </> : <div className="kn-help"><MousePointer2 size={21}/><h3>选择节点或连线</h3>
+        <p>选中后可在这里编辑属性。拖动节点调整位置，从连接点拖向另一个节点即可建立关系。</p></div>}
     </aside>}
   </div>;
 }

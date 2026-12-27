@@ -12,6 +12,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from . import materials
 from .changesets import finalize
+from .regenerate import regenerate
 from .auth import Owner, configure as configure_auth, principal, router as auth_router
 from .assertions import load as load_assertion
 from .assertion_history import preview as preview_assertion, propose as propose_assertion_restore
@@ -88,7 +89,9 @@ async def state(request: Request, graph_id: UUID, chat_id: UUID, owner: Owner):
                                   ON c.task_id=t.id AND c.status IN ('PENDING','FINALIZED') WHERE t.chat_id=:id
                                   ORDER BY t.created_at DESC,t.id DESC LIMIT 100""", id=chat_id)
         cursor = await one(db, "SELECT coalesce(max(id),0) AS id FROM studio_event_log WHERE chat_id=:id", id=chat_id)
-        return {"messages": list(reversed(messages)), "tasks": tasks, "cursor": str(cursor["id"])}
+        current = await graph(db, graph_id, owner)
+        return {"messages": list(reversed(messages)), "tasks": tasks, "cursor": str(cursor["id"]),
+                "knowledge_revision": current["knowledge_revision"]}
 
 
 @router.get("/chats/{chat_id}/requests/{request_id}/diagnostics")
@@ -137,6 +140,12 @@ async def recover_document(request: Request, graph_id: UUID, chat_id: UUID, task
                            owner: Owner, request_id: UUID):
     async with request.app.state.sessions.begin() as db:
         return await retry_document(db, graph_id, chat_id, owner, task_id, request_id)
+
+
+@router.post("/chats/{chat_id}/changesets/{candidate_id}/regenerate")
+async def regenerate_candidate(request: Request, graph_id: UUID, chat_id: UUID, candidate_id: UUID, owner: Owner):
+    async with request.app.state.sessions.begin() as db:
+        return await regenerate(db, graph_id, chat_id, owner, candidate_id)
 
 
 @router.post("/chats/{chat_id}/changesets/{candidate_id}/finalize")
@@ -219,7 +228,8 @@ async def restore(request: Request, graph_id: UUID, chat_id: UUID, source_id: UU
         return await restore_candidate(db, graph_id, chat_id, owner, source_id, request_id)
 
 
-async def event_stream(sessions, chat_id, cursor, expires):
+async def event_stream(sessions, chat_id, cursor, expires, *, scope=None):
+    last_revision = None
     cutoff = min(expires, time.time() + 30)
     next_keepalive = 0.0
     while time.time() < cutoff:
@@ -229,6 +239,12 @@ async def event_stream(sessions, chat_id, cursor, expires):
                                        AND event_type NOT IN ('run_claimed','run_yielded','run_finished')
                                        ORDER BY id LIMIT 100""",
                                 chat=chat_id, cursor=cursor)
+            if scope:
+                current = await graph(db, *scope)
+        # A revision is a live graph signal, not a durable chat event. Never advance Last-Event-ID.
+        if scope and current["knowledge_revision"] != last_revision:
+            last_revision = current["knowledge_revision"]
+            yield f"event: knowledge_revision\ndata: {last_revision}\n\n"
         for entry in events:
             cursor = entry["id"]
             data = json.dumps(entry["payload"], ensure_ascii=False)
@@ -249,7 +265,7 @@ async def stream(request: Request, graph_id: UUID, chat_id: UUID, identity=Depen
     sessions = request.app.state.sessions
     async with sessions() as db:
         await chat(db, graph_id, chat_id, owner)
-    return StreamingResponse(event_stream(sessions, chat_id, last_event_id, expires), media_type="text/event-stream",
+    return StreamingResponse(event_stream(sessions, chat_id, last_event_id, expires, scope=(graph_id, owner)), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"})
 
 
