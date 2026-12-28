@@ -6,6 +6,7 @@ import re
 
 import httpx
 
+from .brainstorm import direct_topic
 from .context_budget import estimate, limit
 from .db import Problem
 from .intent_policy import refers_to_selected_task
@@ -167,6 +168,14 @@ async def plan_message(body, context, upload=None) -> MessagePlan:
     if not os.getenv("STUDIO_MODEL_NAME"):
         raise Problem(503, "模型服务暂时不可用，请重试", code="PLANNER_PROVIDER_UNAVAILABLE")
 
+    # A short, explicit brainstorm command already specifies one generation task.
+    # Leave attachments, edits and compound messages to the planner.
+    if (upload is None and body.mode == "AUTO" and body.task_id is None
+            and direct_topic(body.content)):
+        return compile_plan(PlannerDraft.model_validate({"actions": [
+            {"kind": "CREATE_TASK", "content": body.content},
+        ]}))
+
     prompt = PLANNER_PROMPT + "\nJSON schema:\n" + json.dumps(PlannerDraft.model_json_schema(), ensure_ascii=False)
     data = {
         "chat_title": context.get("chat_title"), "graph_title": context.get("graph_title"),
@@ -185,6 +194,8 @@ async def plan_message(body, context, upload=None) -> MessagePlan:
     except (TimeoutError, httpx.TimeoutException) as error:
         raise Problem(504, "模型规划超时，请重试", code="PLANNER_TIMEOUT") from error
     except httpx.HTTPStatusError as error:
+        if error.response.status_code == 429:
+            raise Problem(429, "模型服务已限流，请稍后重试", code="PLANNER_RATE_LIMITED") from error
         if error.response.status_code in {408, 504}:
             raise Problem(504, "模型规划超时，请重试", code="PLANNER_TIMEOUT") from error
         raise Problem(503, "模型服务暂时不可用，请重试", code="PLANNER_PROVIDER_UNAVAILABLE") from error

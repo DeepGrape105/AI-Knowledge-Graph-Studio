@@ -41,6 +41,11 @@ def test_document_retry_policy_classification_and_http_date(monkeypatch):
     assert policy.delay(StepFailure("TIMEOUT", True), 3, now) is None
     assert policy.delay(StepFailure("HTTP_429", True, "Fri, 11 Dec 2026 12:00:12 GMT"), 1, now) == 12
     assert policy.delay(StepFailure("HTTP_429", True, "15"), 1, now) == 15
+    response = httpx.Response(429, json={"message": "TPM limit reached."}, request=httpx.Request("POST", "https://example.invalid"))
+    error = httpx.HTTPStatusError("rate limited", request=response.request, response=response)
+    assert policy.delay(policy.classify(error), 1, now) == 61
+    response.headers["Retry-After"] = "17"
+    assert policy.delay(policy.classify(error), 1, now) == 17
     assert policy.delay(policy.classify(ValueError("invalid evidence")), 1, now) is None
 
 

@@ -12,6 +12,7 @@ from langgraph.types import Send
 from .task_context import build_context
 from . import task_scope
 from .agent import Agent, encoded
+from .brainstorm import empty_topic
 from .research_progress import summarize
 from .assertions import resolve_targets
 from .candidate_publisher import load_observations, observed_assertions
@@ -228,6 +229,8 @@ async def chunk_join(state: WorkflowState, runtime: Runtime[Agent]):
 
 async def start_research(state: WorkflowState, runtime: Runtime[Agent]):
     agent = runtime.context
+    if agent.provider.url and empty_topic(agent.run, state["context"], agent.has_documents):
+        return {"messages": []}
     return {"messages": await agent.research(state["context"]) if agent.provider.url else []}
 
 

@@ -25,8 +25,12 @@ class RetryPolicy:
         if isinstance(error, httpx.HTTPStatusError):
             response = error.response
             status = response.status_code
-            return StepFailure(f"HTTP_{status}", status in {408, 429} or 500 <= status < 600,
-                               response.headers.get("Retry-After"))
+            retry_after = response.headers.get("Retry-After")
+            if (status == 429 and not retry_after and (error.request.url.host == "api.siliconflow.cn"
+                    or (response.is_stream_consumed and b"tpm limit reached" in response.content.lower()))):
+                # A per-minute token limit cannot recover on sub-second retries.
+                retry_after = "61"
+            return StepFailure(f"HTTP_{status}", status in {408, 429} or 500 <= status < 600, retry_after)
         if isinstance(error, (TimeoutError, httpx.TimeoutException)):
             return StepFailure("TIMEOUT", True)
         if isinstance(error, (httpx.NetworkError, httpx.RemoteProtocolError)):

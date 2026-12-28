@@ -19,6 +19,18 @@ DOC = dict(content="盐溶于水。",start_offset=0,document_id="doc",id="src",o
            document_sha256="doc",content_sha256="src",section_path="",page_start=1,end_offset=5)
 
 
+def test_topic_depth_guidance_excludes_documents_and_restricted_sources(monkeypatch):
+    monkeypatch.setenv("STUDIO_FAST_BRAINSTORM", "1")
+    context = dict(CONTEXT, instructions=["脑暴：光伏发电"], task={"action": "CREATE_TASK"})
+    def system(ctx, chunk=None):
+        return gen.render(ctx, [], chunk, "D")[0]["content"]
+    assert "non-topic nodes" in system(context)
+    assert "non-topic nodes" not in system(context, DOC)
+    assert "non-topic nodes" not in system(dict(context, scope={"kind": "open", "source": "graph"}))
+    monkeypatch.setenv("STUDIO_FAST_BRAINSTORM", "0")
+    assert "non-topic nodes" not in system(context)
+
+
 def test_forms_and_configuration(monkeypatch):
     monkeypatch.setenv("STUDIO_GENERATION_VARIANT","C")
     assert gen.variant()=="C"

@@ -2,15 +2,56 @@ import asyncio
 import json
 from uuid import uuid4
 
+import httpx
 import pytest
 from pydantic import ValidationError
 
 from studio.db import Problem
+from studio.brainstorm import empty_topic
 from studio.intent import plan_message
 from studio.message_plan import compile_plan
 from studio.planner_draft import PlannerDraft
 from studio.provider import Provider
 from studio.schemas import Message
+
+
+def test_empty_topic_preserves_existing_knowledge_documents_and_admission(monkeypatch):
+    monkeypatch.setenv("STUDIO_FAST_BRAINSTORM", "1")
+    run = dict(intent="BRAINSTORM", revision=1, base_knowledge_revision=0, instructions=["脑暴：光伏发电"])
+    ctx = dict(task=dict(action="CREATE_TASK"), subgraph=dict(concepts=[]))
+    assert empty_topic(run, ctx, False)
+    assert not empty_topic(run, ctx, True)
+    assert not empty_topic(dict(run, base_knowledge_revision=1), ctx, False)
+    assert not empty_topic(dict(run, revision=2), ctx, False)
+    monkeypatch.setenv("STUDIO_ADMISSION_ENABLED", "1")
+    assert not empty_topic(run, ctx, False)
+
+
+def test_explicit_brainstorm_skips_only_planning(monkeypatch):
+    monkeypatch.setenv("STUDIO_FAST_BRAINSTORM", "1")
+    monkeypatch.setenv("STUDIO_MODEL_URL", "https://example.invalid")
+    monkeypatch.setenv("STUDIO_MODEL_NAME", "test")
+    async def unexpected(*args, **kwargs):
+        pytest.fail("A single explicit topic needs no planning request")
+    monkeypatch.setattr(Provider, "request", unexpected)
+    message = Message(request_id=uuid4(), content="脑暴：光伏发电")
+    action, = asyncio.run(plan_message(message, {})).actions
+    assert (action.kind, action.content) == ("CREATE_TASK", message.content)
+
+
+def test_compound_brainstorm_reports_planner_rate_limit(monkeypatch):
+    monkeypatch.setenv("STUDIO_FAST_BRAINSTORM", "1")
+    monkeypatch.setenv("STUDIO_MODEL_URL", "https://example.invalid")
+    monkeypatch.setenv("STUDIO_MODEL_NAME", "test")
+
+    async def limited(*args, **kwargs):
+        httpx.Response(429, request=httpx.Request("POST", "https://example.invalid")).raise_for_status()
+
+    monkeypatch.setattr(Provider, "request", limited)
+    message = Message(request_id=uuid4(), content="脑暴：光伏发电。再解释什么是逆变器？")
+    with pytest.raises(Problem) as exc:
+        asyncio.run(plan_message(message, {}))
+    assert exc.value.code == "PLANNER_RATE_LIMITED"
 
 
 def test_planner_draft_exposes_discriminated_kinds_and_no_internal_identifiers():

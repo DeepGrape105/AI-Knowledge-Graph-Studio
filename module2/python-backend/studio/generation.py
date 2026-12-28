@@ -8,6 +8,7 @@ from typing import Literal
 from pydantic import Field, create_model
 
 from . import grounding, task_scope
+from .brainstorm import direct_topic
 from .candidate_draft import CandidateDraft, DraftEdge, MemberEdge, Process, compile_draft, feedback, generation_prompt
 from .schemas import CandidateConcept, Input, Quote
 from .task_context import prompt_module
@@ -129,6 +130,15 @@ def render(context, research, chunk, mode, repair=None):
             system += ("Brainstorm from general knowledge even with empty retrieval or missing previous draft. "
                        "For lookup or graph-only requests report missing evidence instead of inventing facts. "
                        "Do not include citations. ")
+            if (kind == "ideas" and context.get("task", {}).get("action") == "CREATE_TASK"
+                    and direct_topic((context.get("instructions") or [""])[0])):
+                system += ("Unless the user specifies otherwise, explain the topic at practitioner level. "
+                           "Include the topic and 5-7 specific mechanisms, components or methods. Follow one "
+                           "concrete chain from input through intermediate mechanisms to outcome. Explain how "
+                           "each works and what constrains it. Avoid generic headings, benefits and broad classes. "
+                           "Connect the concepts into a network, including at least two meaningful links between "
+                           "non-topic nodes when supported. Read each source-verb-target as a true sentence. "
+                           "Use precise verbs and RELATED_TO unless a stronger category is justified. ")
         if "assertions" in models(kind)[1]:
             system += ("For a supported process include ACTOR and TARGET. Use declared concept labels or null. "
                        "Preserve exact quantities and conditions in description. Omit internal edges unless "

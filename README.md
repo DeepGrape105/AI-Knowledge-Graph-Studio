@@ -93,6 +93,7 @@ docker compose ps -a
 | 场景 | 设置 |
 |---|---|
 | 真实推理 | 在服务端配置 `STUDIO_MODEL_URL`、`STUDIO_MODEL_NAME`、`STUDIO_MODEL_KEY`，使用兼容 Chat Completions 的完整端点。启用后可能计费并将任务内容传给供应商 |
+| 短主题脑暴 | 配置真实模型后，在本地 `.env` 设置 `STUDIO_FAST_BRAINSTORM=1` 并用 `docker compose up -d --wait` 更新服务。发送「脑暴：光伏发电」这类单一主题时，可省去一次模型规划。新图谱尚无知识或资料时，还会跳过工具规划，直接生成概念与关系。默认关闭，开启统一限流调度（`STUDIO_ADMISSION_ENABLED=1`）时仍走完整流程。 |
 | 本地中文向量 | 将 Xenova/bge-small-zh-v1.5 的 `onnx/model_quantized.onnx` 与 `tokenizer.json` 放入同一目录，设置 `STUDIO_BGE_DIR` 为绝对路径。先停默认栈，再用下方独立项目和新卷启动 |
 | 外部 Embedding | 可选配置 `STUDIO_EMBEDDING_URL`、`STUDIO_EMBEDDING_MODEL`、`STUDIO_EMBEDDING_KEY`。默认关闭 |
 | 资源控制 | `STUDIO_CONTEXT_TOKENS` 默认 64000，`STUDIO_ADMISSION_ENABLED` 默认 0。详见 [Compose](compose.yml) |

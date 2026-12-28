@@ -31,7 +31,7 @@ def error_category(code):
     if "BUDGET" in code or code == "RUN_TOKEN_OVERRUN":
         return "budget"
     if code in {"HTTP_408", "HTTP_429", "TIMEOUT", "NETWORK_ERROR", "PLANNER_TIMEOUT",
-                "PLANNER_PROVIDER_UNAVAILABLE", "PROVIDER_REQUEST_ERROR"} or code.startswith("HTTP_5"):
+                "PLANNER_PROVIDER_UNAVAILABLE", "PLANNER_RATE_LIMITED", "PROVIDER_REQUEST_ERROR"} or code.startswith("HTTP_5"):
         return "provider_transient"
     if code.startswith("HTTP_"):
         return "provider_rejected"
