@@ -147,28 +147,12 @@ try {
   if (process.env.STUDIO_BROWSER_SCENARIO === 'runtime-diagnostics') {
     await send('脑暴：运行诊断验收');
     await waitFor('candidate review', () => page("!!document.querySelector('.studio-review')"));
-    await click('执行诊断');
-    const panel = `document.querySelector('section[aria-label="执行诊断"]')`;
-    await waitFor('persisted Run timeline', () => page(`${panel}?.querySelector('ol')?.textContent.includes('候选已发布')`));
-    const call = apiRequests.find(({ url }) => /\/runs\/[^/]+\/diagnostics$/.test(url.pathname));
-    assert.ok(call, 'Chrome loaded diagnostics on the selected Run');
-    const diagnosis = await pythonRequest(call.url.pathname, 'GET');
-    const rendered = await page(`${panel}.innerText`);
-    assert.match(rendered, /Worker 领取/);
-    assert.match(rendered, /Generation 1/);
-    assert.ok(rendered.includes(diagnosis.run.id));
-    assert.ok(rendered.includes(diagnosis.run.request_id));
-    assert.equal(diagnosis.terminal.event, 'candidate');
-    assert.equal(diagnosis.timeline.filter(item => item.event === 'candidate').length, 1);
-    const chatPath = call.url.pathname.split('/runs/')[0];
-    const trace = await pythonRequest(`${chatPath}/requests/${diagnosis.run.request_id}/diagnostics`, 'GET');
-    assert.equal(trace.runs[0].run_id, diagnosis.run.id);
-    await click('收起执行诊断');
-    assert.equal(await page(`!!${panel}`), false);
+    assert.equal(await page("document.querySelector('.studio-chat').textContent.includes('诊断')"), false);
+    assert.ok(!apiRequests.some(({url}) => /developer|diagnostics|runtime-metrics/.test(url.pathname)));
     await click('全部批准');
     await click('应用审核结果');
     await waitFor('formal knowledge revision from browser Apply', async () => (await request(path)).graph.knowledgeRevision === 2);
-    console.log('PASS Chrome selected Run timeline, request correlation, diagnostic panel, and formal Apply');
+    console.log('PASS Chrome product isolation and formal Apply');
   } else if (process.env.STUDIO_BROWSER_SCENARIO === 'history-review') {
     await runHistoryReview({ page, click, waitFor, send, request, path });
     assert.deepEqual(duplicateKeys, [], 'formal and preview entities must have distinct React keys during refresh');

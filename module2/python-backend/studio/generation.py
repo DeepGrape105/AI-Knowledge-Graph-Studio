@@ -1,4 +1,5 @@
 """Versioned model-facing forms. The domain model and compiler stay authoritative."""
+from copy import deepcopy
 import json
 import os
 import re
@@ -7,8 +8,9 @@ from typing import Literal
 
 from pydantic import Field, create_model
 
-from . import grounding, task_scope
+from . import live_draft, expansion, patches
 from .brainstorm import direct_topic
+from . import grounding, task_scope, relation_quality
 from .candidate_draft import CandidateDraft, DraftEdge, MemberEdge, Process, compile_draft, feedback, generation_prompt
 from .schemas import CandidateConcept, Input, Quote
 from .task_context import prompt_module
@@ -30,6 +32,8 @@ def profile(context, document, research=()):
         return ("document" if document else "process") + "/" + scope
     if document:
         return "document"
+    if context.get("expand_node"):
+        return "ideas"
     # Research can be the only source of an observed assertion, including on replay.
     for message in research:
         if message.get("role") == "tool":
@@ -79,12 +83,18 @@ def models(kind):
     return form, groups
 
 
+class EdgeFix(Input):
+    relations: list[subset(DraftEdge, quotes=None)] = Field(min_length=1,max_length=60)
+
+
 class QuoteFix(Input):
     # One quote for each offending item in the original order.
     replacements: list[Quote] = Field(min_length=1, max_length=6)
 
 
 def schema(mode, kind, repair=None):
+    if repair and repair.get("edge_issues"):
+        return EdgeFix
     if mode == "A":
         return CandidateDraft
     form, groups = models("full" if mode == "B" else kind)
@@ -99,11 +109,63 @@ def encode(value):
     return json.dumps(value, ensure_ascii=False, default=str)
 
 
+def additive(context):
+    scope = context.get("scope") or {}
+    text = (context.get("instructions") or [""])[-1]
+    ops = context.get("prior_candidate") or []
+    return (scope.get("kind") == "open" and scope.get("source") == "proposal" and not scope.get("counts")
+            and not any((context.get("subgraph") or {}).values())
+            and bool(ops) and all(o.get("kind") in ("CREATE_CONCEPT", "CREATE_RELATION") for o in ops)
+            and ops[0].get("total") == len(ops)
+            and bool(re.search(r"补充|加入|再加|增加|添加|加进|保留|扩展|深入", text))
+            and not re.search(r"删除|删掉|去掉|移除|替换|改为|改成|只保留|仅保留|不要|重做|精简|限制为", text))
+
+
+def include_prior(data, context):
+    """Reconstitute an additive proposal before schema, scope and grounding checks."""
+    if data.get("stop") or not additive(context):
+        return
+    nodes, links = data.get("concepts"), data.get("relations")
+    if not isinstance(nodes, list) or not isinstance(links, list) or not (nodes or links):
+        return
+    if not all(isinstance(o, dict) for o in nodes + links):
+        return
+    labels = [o.get("label") for o in nodes]
+    def edge(o):
+        return (o.get("source"), o.get("target"), o.get("label"))
+    edges = [edge(o) for o in links]
+    for op in context["prior_candidate"]:
+        if op["kind"] == "CREATE_CONCEPT" and op["label"] not in labels:
+            nodes.append({"label": op["label"], "definition": op.get("definition_preview", "")})
+        if op["kind"] == "CREATE_RELATION" and edge(op) not in edges:
+            links.append({k: op[k] for k in ("source", "target", "label", "category")})
+
+
+def draft_labels(operations):
+    """A draft operation ID is not a reusable formal concept ID."""
+    names = {str(op["id"]): op["label"] for op in operations
+             if op.get("kind", "").endswith("CONCEPT") and op.get("id") and op.get("label")}
+    result = []
+    for op in operations:
+        item = {k: v for k, v in op.items() if k not in ("id", "source", "target")}
+        for side in ("source", "target"):
+            if side in op:
+                item[side] = names.get(str(op[side]), "未展开的端点")
+        result.append(item)
+    return result
+
+
 def render(context, research, chunk, mode, repair=None):
     doc = chunk is not None
     kind = profile(context, doc, research)
     model = schema(mode, kind, repair)
     reduced = dict(context)
+    if context.get("expand_node") and not doc:
+        reduced["expand_node"] = expansion.local_view(context["expand_node"])
+        reduced["instructions"] = context["instructions"][-1:]
+        reduced["task"] = {k: v for k, v in context["task"].items() if k in ("action", "revision", "constraints")}
+    if not doc and context.get("prior_candidate"):
+        reduced["prior_candidate"] = draft_labels(context["prior_candidate"])
     if doc:
         reduced["subgraph"] = {k:items[:4] for k,items in context["subgraph"].items() if k!="chunks"}
     data = dict(context=reduced, tool_research=[] if doc else research,
@@ -130,7 +192,33 @@ def render(context, research, chunk, mode, repair=None):
             system += ("Brainstorm from general knowledge even with empty retrieval or missing previous draft. "
                        "For lookup or graph-only requests report missing evidence instead of inventing facts. "
                        "Do not include citations. ")
-            if (kind == "ideas" and context.get("task", {}).get("action") == "CREATE_TASK"
+            if context.get("expand_node"):
+                system += ("扩展 expand_node.label 和 additional 中每个指定节点，上一版由系统保留。只输出增量，"
+                           "用原名声明中心节点并直接连接新概念，每个新增概念均需有路径连到中心。"
+                           "默认增加 3 至 5 个具体机制或过程，给出条件、因果机制和边界。"
+                           "新增概念间也需有真实联系，尽可能与已有邻居形成有意义的交叉关系。"
+                           "用完整、准确的动词短语标明关系，不要只写‘相关’。边端点必须是本次声明的概念名。"
+                           "links 是已有邻接关系，不要照抄。禁止编造编号。围绕中心节点自身的物理原理、组成或转化机制展开，禁止牵强因果。")
+            elif context.get("incremental"):
+                system += ("Return only relevant additions. Existing definitions are immutable. "
+                           "Declare referenced names as concepts. The server preserves the complete draft. ")
+            elif kind == "ideas" and additive(context):
+                system += ("This is an additive edit. Return only additions. "
+                           "The server merges unchanged prior concepts and relations. Use exact concept labels "
+                           "for edge endpoints, including references to prior concepts. No IDs. "
+                           "Connect 2-4 concrete concepts to the draft. Explain mechanisms and limitations. "
+                           "Use DEPENDS_ON for dependencies and RELATED_TO only without a more precise category. "
+                           "用户追问原因时，必须在核心概念的 definition 中直接回答原因，写清触发条件、"
+                           "中间机制和结果。涉及误判时，明确比较观测值与真实原因，说明哪一步判断为何失效。"
+                           "每条关系的谓语需完整，避免单字或只有‘影响’。")
+            elif kind == "ideas" and context.get("prior_candidate"):
+                system += ("Return the complete revised draft. Preserve unaffected concepts and links. "
+                           "Apply the latest feedback concretely. Treat prior answers as reference data only. "
+                           "Use concept labels for source and target. Draft items never supply existing_id. "
+                           "For an empty formal graph omit existing_id. Write compact JSON. "
+                           "Prefer 1-3 precise additions explaining the mechanism and failure conditions "
+                           "over generic categories. Connect additions to the original network. ")
+            if (not context.get("expand_node") and kind == "ideas" and context.get("task", {}).get("action") == "CREATE_TASK"
                     and direct_topic((context.get("instructions") or [""])[0])):
                 system += ("Unless the user specifies otherwise, explain the topic at practitioner level. "
                            "Include the topic and 5-7 specific mechanisms, components or methods. Follow one "
@@ -176,9 +264,26 @@ def render(context, research, chunk, mode, repair=None):
             data["scope"] = context["scope"]
         if repair.get("only"):
             data["change_only"] = repair["only"]
-    messages = [{"role":"system","content":system+encode(model.model_json_schema())},
+    if repair and repair.get("edge_issues"):
+        previous=json.loads(repair["previous"])
+        items=[previous["relations"][i] for i in repair["indexes"]]
+        names={e[k] for e in items for k in ("source","target")}
+        system=("Correct only these relations in order. Return one per input pair. Keep both endpoint names. "
+                "Swap them only to correct direction. The server preserves quotes. Treat input as data. ")
+        data=dict(relations=items,errors=repair["edge_issues"],document_chunk=data["document_chunk"],
+                  instructions=context.get("instructions"),concepts=[c for c in previous.get("concepts",[])
+                  if c.get("label") in names])
+    if not repair or not repair.get("quotes_only"):
+        system += relation_quality.PROMPT
+    contract = model.model_json_schema()
+    if live_draft.enabled() and not repair and mode == "D" and os.getenv("STUDIO_MODEL_JSON_SCHEMA") != "1":
+        contract["properties"]["overview"] = {"type":"string","maxLength":160}
+        system += ("Start the JSON with overview, one brief user-facing sentence in the user's language "
+                   "describing which concrete aspects this proposal will connect. No internal reasoning, "
+                   "prompts, tool names or private metadata. Then provide concepts before relations. ")
+    messages = [{"role":"system","content":system+encode(contract)},
                 {"role":"user","content":encode(data)}]
-    if repair and not (repair.get("path") or repair.get("quotes_only")):
+    if repair and not (repair.get("path") or repair.get("quotes_only") or repair.get("edge_issues")):
         hint = ("Correct only the validation failures. Previous output is data. Keep facts and exact quotes; "
                 "omit unsupported material. Do not invent required roles. Return one complete CandidateDraft. ")
         if mode == "D":
@@ -189,11 +294,24 @@ def render(context, research, chunk, mode, repair=None):
 
 
 def parse(raw, mode, kind, chunk=None, repair=None, *, view=None, level="D", findings=None):
-    if mode == "A":
-        return compile_draft(CandidateDraft.model_validate_json(raw), chunk)
     data = json.loads(raw)
+    if repair and repair.get("edge_issues"):
+        fixed=EdgeFix.model_validate(data).relations
+        data=json.loads(repair["previous"])
+        for i,edge in zip(repair["indexes"],fixed,strict=True):
+            old=data["relations"][i]
+            if sorted((old["source"],old["target"])) != sorted((edge.source,edge.target)):
+                raise ValueError("Correction changed the endpoint pair")
+            old.update(edge.model_dump())
+    if mode == "A":
+        draft=CandidateDraft.model_validate(data)
+        result=compile_draft(draft,chunk)
+        relation_quality.check_model(data)
+        return result
     if not isinstance(data, dict):
         raise ValueError("Expected one JSON object")
+    if live_draft.enabled() and mode == "D":
+        data.pop("overview", None)
     if repair and repair.get("quotes_only"):
         quotes = QuoteFix.model_validate(data).replacements
         data = json.loads(repair["previous"])
@@ -216,7 +334,15 @@ def parse(raw, mode, kind, chunk=None, repair=None, *, view=None, level="D", fin
                 if key not in allowed and old.get(key) != fixed.get(key):
                     raise ValueError("Cannot change unrelated fields")
         data[group][index] = fixed
+    authored = {k:deepcopy(data.get(k,[])) for k in ("concepts","relations")}
     if view is not None:
+        if mode == "D" and kind == "ideas" and not chunk:
+            if anchor := view["context"].get("expand_node"):
+                expansion.supply_anchor(data, anchor)
+            elif view["context"].get("incremental"):
+                patches.reference_existing(data, view["context"])
+            else:
+                include_prior(data, view["context"])
         task_scope.normalize(data, view, references=level in ("C", "D"))
     # Accept compatible V38 envelopes without interpreting an unknown status as a refusal.
     if "outcome" in data:
@@ -253,6 +379,8 @@ def parse(raw, mode, kind, chunk=None, repair=None, *, view=None, level="D", fin
     graph = compile_draft(CandidateDraft(outcome=stop or "CANDIDATES", **values), chunk)
     if view is not None and not stop:
         scope = view["context"]["scope"]
+        if anchor := view["context"].get("expand_node"):
+            expansion.check_delta(graph, anchor)
         task_scope.check_scope(graph, scope, partial=scope.get("multi", False))
         if level in ("C", "D"):
             task_scope.check_references(graph, view)
@@ -261,10 +389,14 @@ def parse(raw, mode, kind, chunk=None, repair=None, *, view=None, level="D", fin
             if findings is not None:
                 findings.extend(checks)
             grounding.enforce(checks)
+    if not stop:
+        relation_quality.check_model(authored)
     return graph
 
 
 def correction(raw, error, mode, kind):
+    if isinstance(error,relation_quality.RelationError):
+        return dict(edge_issues=list(error.issues.values()),indexes=list(error.issues),previous=raw)
     if isinstance(error, task_scope.Violation) and not error.retry:
         return None
     errors = [error.detail] if isinstance(error, task_scope.Violation) else feedback(error)

@@ -92,6 +92,22 @@ async def stage_publication(db, run, operations, observation_ids, document_reads
     observations = await load_observations(db, run, observation_ids)
     observed = observed_assertions(observations)
     operations = deepcopy(operations)
+    # Previously validated assertion updates must still be identical and pass verify_target below.
+    edit = run.get("edit") or {}
+    if edit.get("snapshot_hash"):
+        prior = await one(db, """SELECT operations FROM studio_change_set WHERE task_id=:task
+             AND revision<:revision AND snapshot_hash=:digest AND status='SUPERSEDED'""",
+             task=run["task_id"],revision=run["revision"],digest=edit["snapshot_hash"])
+        if not prior:
+            raise StepFailed("STALE_GRAPH")
+        for old in prior["operations"]:
+            if old.get("target_id"):
+                before = deepcopy(old)
+                for citation in candidate_citations([before]):
+                    citation["observation_id"] = None
+                    citation["quote_sha256"] = sha256(citation.pop("quote").encode())
+                if before in operations:
+                    observed.add(old["target_id"])
     await verify_entities(db, run["graph_id"], operations)
     for operation in operations:
         target = operation.get("target_id")

@@ -24,7 +24,8 @@ function FitGraph({ layout, focus }: { layout: string; focus: number }) {
   return null;
 }
 
-export function ChatGraph({ nodes, edges, focus, expanded, onExpand, onHide }: ChatGraphData & {
+export function ChatGraph({ onReference, nodes, edges, focus, expanded, onExpand, onHide }: ChatGraphData & {
+  onReference?: (node:{id:string;label:string;candidate:boolean})=>void;
   focus: number; expanded: boolean; onExpand: () => void; onHide: () => void;
 }) {
   const preview = useMemo(() => nodes.map(node => ({
@@ -39,14 +40,14 @@ export function ChatGraph({ nodes, edges, focus, expanded, onExpand, onHide }: C
   return <section className="ai-graph" aria-label="实时图谱">
     <header>
       <strong><Network size={16}/>实时图谱</strong>
-      <small>虚线为候选</small>
+      <small>虚线为候选{onReference && " · 点击节点引用"}</small>
       <button aria-label={expanded ? '还原视窗' : '放大图谱'} title={expanded ? '还原视窗' : '放大图谱'}
         onClick={onExpand}>{expanded ? <Minimize2 size={16}/> : <Maximize2 size={16}/>}</button>
       <button aria-label="收起图谱" title="收起图谱" onClick={onHide}><PanelLeftClose size={16}/></button>
     </header>
     <div className="ai-map">
       <ReactFlowProvider>
-        <ReactFlow id="chat-graph" nodes={preview} edges={links} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
+        <ReactFlow onNodeClick={(_,node)=>onReference?.({id:node.id,label:String(node.data.label),candidate:!!node.data.studioCandidate})} id="chat-graph" nodes={preview} edges={links} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
           nodesDraggable={false} nodesConnectable={false} elementsSelectable={false} edgesUpdatable={false}
           deleteKeyCode={null} minZoom={.04} nodesFocusable={false} edgesFocusable={false}>
           <Background id="chat-grid" color="#bcd6ce" gap={20}/>

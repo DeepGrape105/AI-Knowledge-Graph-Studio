@@ -10,7 +10,8 @@ from langgraph.runtime import Runtime
 from langgraph.types import Send
 
 from .task_context import build_context
-from . import task_scope
+from .db import fingerprint
+from . import task_scope, live_draft, expansion, patches, relation_quality
 from .agent import Agent, encoded
 from .brainstorm import empty_topic
 from .research_progress import summarize
@@ -37,6 +38,7 @@ def merge_branch_results(left: dict, right: dict) -> dict:
 
 
 class WorkflowState(TypedDict, total=False):
+    baseline: list[dict]
     context: dict
     chunks: list[dict]
     query: str
@@ -124,7 +126,20 @@ async def prepare(_state: WorkflowState, runtime: Runtime[Agent]):
         await block_successors(agent, {"prepare/attachment": code},
                                ["prepare/graph-seed", "prepare/subgraph", "document/fan-in", VALIDATE, PUBLISH])
         raise StepFailed(code) from error
-    result = build_context(agent.run, prior, chunks, parent)
+    edit = agent.run.get("edit") or {}
+    summary = patches.project(prior, edit.get("labels", []), agent.run.get("prior_revision", 1))
+    result = build_context(agent.run, summary, chunks, parent)
+    if edit:
+        result["baseline"] = prior
+        ctx = result["context"]
+        ctx["task"]["constraints"] = [{"text": s, "revision": agent.run["revision"]}
+                                      for s in edit.get("persistent", [])]
+        if edit.get("labels"):
+            result["query"] = (" ".join(edit["labels"]) + " " + result["query"])[:1000]
+        if prior:
+            ctx["incremental"] = True
+            ctx["feedback"] = []
+            ctx.pop("history_index",None)
     if agent.provider.url and agent.protocol == "D" and len(chunks) > 1:
         result["context"]["multi_chunk"] = True
     return result
@@ -182,7 +197,26 @@ async def retrieve_graph(state: WorkflowState, runtime: Runtime[Agent]):
         await block_successors(agent, {"prepare/subgraph": error.code}, after_prepare(agent, state["chunks"]))
         raise
     agent.has_documents = "chunks" in result
-    return {"context": {**state["context"], "subgraph": result}, "observation_ids": [str(id_) for id_ in agent.observations]}
+    context = {**state["context"], "subgraph": result}
+    anchor = None
+    edit = agent.run.get("edit") or {}
+    if edit.get("strategy") == "expand" and not state["chunks"]:
+        anchor = expansion.focus(context, state.get("baseline", []), task_scope.contract(context, False), edit)
+        if anchor:
+            context["expand_node"] = anchor
+            # The planner persisted only durable clauses, never infer constraints from old goals here.
+            context["instructions"] = context["instructions"][-1:]
+            context["prior_candidate"] = []
+            context["feedback"] = []
+            context.pop("history_index", None)
+    if live_draft.enabled():
+        await agent.check("retrieved", matches=len(result.get("concepts", [])),
+                          sources=len(result.get("chunks", [])),
+                          candidates=sum(o["kind"].endswith("CONCEPT") for o in
+                                         state.get("baseline", state["context"].get("prior_candidate", []))),
+                          focus_label=anchor["label"] if anchor else None,
+                          focus_origin=anchor["origin"] if anchor else None)
+    return {"context": context, "observation_ids": [str(id_) for id_ in agent.observations]}
 
 
 async def chunk_plan(state: WorkflowState, runtime: Runtime[Agent]):
@@ -229,6 +263,13 @@ async def chunk_join(state: WorkflowState, runtime: Runtime[Agent]):
 
 async def start_research(state: WorkflowState, runtime: Runtime[Agent]):
     agent = runtime.context
+    edit = agent.run.get("edit") or {}
+    if edit.get("strategy") in ("define","delete") or edit.get("research")=="local":
+        return {"messages": []}
+    if edit.get("research") == "required" and agent.provider.url:
+        return {"messages": await agent.research(state["context"])}
+    if state["context"].get("expand_node") and not agent.has_documents:
+        return {"messages": []}
     if agent.provider.url and empty_topic(agent.run, state["context"], agent.has_documents):
         return {"messages": []}
     return {"messages": await agent.research(state["context"]) if agent.provider.url else []}
@@ -308,6 +349,8 @@ async def generate(state: WorkflowState, runtime: Runtime[Agent]):
     agent = runtime.context
     await agent.check("generating")
     try:
+        if (agent.run.get("edit") or {}).get("strategy") in ("define","delete"):
+            return {"parts": []}
         result = await agent.generate_candidate(state["context"], state["messages"][2:])
         return {"parts": [], "outcome": result} if "outcome" in result else {"parts": [(result, None)]}
     except StepFailed as error:
@@ -321,7 +364,11 @@ async def validate(state: WorkflowState, runtime: Runtime[Agent]):
     run = agent.run
     await agent.check("validating")
     parts = [[result, validation_source(source[0]) if source else None] for result, source in state["parts"]]
-    identity = agent.identity(VALIDATE, "candidate-validation-v2",
+    edit = run.get("edit") or {}
+    baseline = state.get("baseline", []) if not state.get("outcome") else []
+    if baseline:
+        parts.append({"baseline_hash": fingerprint(baseline), "edit": edit})
+    identity = agent.identity(VALIDATE, "candidate-validation-v3",
                               [run["revision"], agent.observations, state.get("outcome"), parts])
 
     async def build():
@@ -334,14 +381,29 @@ async def validate(state: WorkflowState, runtime: Runtime[Agent]):
             await require_current_graph(db, run)
             observations = await load_observations(db, run, agent.observations)
             await resolve_existing(db, run["graph_id"], operations)
+            relation_quality.annotate(operations)
             if operations and agent.provider.url and agent.protocol == "D":
                 task_scope.check_batch(operations, task_scope.contract(state["context"], bool(state["chunks"])))
             await resolve_targets(db, run["graph_id"], operations, observed_assertions(observations))
+        if baseline:
+            if edit.get("strategy") in ("define","delete"):
+                operations = patches.edit_snapshot(baseline, edit)
+            else:
+                try:
+                    operations = patches.merge(baseline, operations)
+                except ValueError as error:
+                    raise StepFailed("INVALID_DRAFT") from error
+        try:
+            relation_quality.validate_hierarchy(operations,baseline)
+        except ValueError as error:
+            raise StepFailed("INVALID_DRAFT") from error
         for citation in candidate_citations(operations):
+            # Evidence is rebound to a freshly verified observation for this revision.
+            citation["observation_id"] = None
             citation["quote_sha256"] = sha256(citation.pop("quote").encode())
         return {"operations": operations,
                 "document_reads": {str(source[0]["id"]): source[0]["content_sha256"]
-                                   for _, source in state["parts"] if source}}
+                                   for _, source in state["parts"] if source} | patches.document_reads(operations)}
 
     try:
         return (await agent.step(identity, build))["result"]

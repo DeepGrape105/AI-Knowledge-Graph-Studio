@@ -62,6 +62,7 @@ async def claim(sessions, owner):
                 clock_timestamp() AS claimed_at
         )
         SELECT r.*,t.chat_id,t.intent,t.parent_task_id,
+               original.response->'context' AS edit,
                CASE WHEN original.intent <> 'COMPOSITE' THEN original.content END AS original_request,
                CASE WHEN initial.intent <> 'COMPOSITE' THEN initial.content END AS original_goal,
                v.instructions,v.dependency_results,v.base_knowledge_revision,
@@ -154,21 +155,20 @@ async def prepare_run(sessions, run):
             AND outcome_message IS NOT NULL ORDER BY created_at DESC,id DESC LIMIT 1""",
             task=run["task_id"], prev=run["revision"]-1)
         previous = await one(db, """SELECT revision,operations FROM studio_change_set
-            WHERE task_id=:task AND revision<:revision ORDER BY revision DESC LIMIT 1""",
+            WHERE task_id=:task AND revision<:revision AND revision<=coalesce((
+              SELECT CAST(m.response->'context'->>'base_revision' AS integer)
+              FROM studio_task_revision v JOIN studio_chat_message m ON m.id=v.message_id
+              WHERE v.task_id=:task AND v.number=:revision),:revision)
+            ORDER BY revision DESC LIMIT 1""",
                              task=run["task_id"], revision=run["revision"])
         upload = await one(db, """SELECT a.* FROM studio_attachment a JOIN studio_task_revision v
             ON v.attachment_message_id=a.message_id WHERE v.task_id=:id AND v.number<=:revision
             ORDER BY v.number DESC LIMIT 1""", id=run["task_id"], revision=run["revision"])
-    prior = []
+    prior = previous["operations"] if previous else []
     if previous:
-        for operation in previous["operations"][:30]:
-            item = {key: operation[key] for key in ("kind", "id", "label", "source", "target") if key in operation}
-            if operation.get("definition"):
-                item["definition_preview"] = operation["definition"][:220]
-            if operation.get("evidence"):
-                item["quote_preview"] = operation["evidence"][0]["quote"][:140]
-            item.update(revision=previous["revision"], decision="DRAFT", operation=len(prior)+1)
-            prior.append(item)
+        run["prior_revision"] = previous["revision"]
+    if prior and run.get("edit") and run["edit"].get("strategy") in ("define","delete"):
+        return prior, [], parent
     if not upload:
         return prior, [], parent
     if upload["purged_at"] is not None:
@@ -259,6 +259,10 @@ async def finish(sessions, run, operations=None, error_code=None, *, observation
                       id=candidate_id, task=task_id, n=run["revision"], run=run["id"], base=base,
                       ops=operations, hash=snapshot_hash, json_fields=("ops",))
         await execute(db, "UPDATE studio_agent_task SET status='REVIEW' WHERE id=:id", id=task_id)
+        if os.getenv("STUDIO_STREAM_DRAFTS") == "1":
+            counts = {name:sum(op["kind"].endswith(name) for op in operations)
+                      for name in ("CONCEPT","RELATION","ASSERTION")}
+            await event(db, chat_id, "progress", stage="summary", **reference(run), counts=counts)
         preview = {"operations": operations} if len(json.dumps(operations).encode()) < 300_000 else {}
         await event(db, chat_id, "candidate", **reference(run), change_set_id=str(candidate_id),
                     snapshot_hash=snapshot_hash, snapshot_version=2, base_knowledge_revision=base,

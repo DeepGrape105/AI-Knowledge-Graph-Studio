@@ -124,7 +124,7 @@ async def test_denial_refunds_step_and_preserves_run_budget(f):
         await asyncio.sleep(1.05)
         assert await worker.run_once(f.sessions,uuid4())
         assert stub.calls == {"research/1":1,"generate":1}
-        metrics=(await f.client.get(f.url+"/runtime-metrics")).json()
+        metrics=(await f.dev.get(f.url+"/runtime-metrics")).json()
         assert metrics["retries"] == 0 and metrics["reported_tokens"] == 34
 
 

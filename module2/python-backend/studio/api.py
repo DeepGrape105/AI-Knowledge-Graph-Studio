@@ -10,7 +10,9 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy.exc import SQLAlchemyError
 
+from . import live_draft
 from . import materials
+from .activity import VISIBLE, activity, hydrate
 from .changesets import finalize
 from .regenerate import regenerate
 from .auth import Owner, configure as configure_auth, principal, router as auth_router
@@ -24,7 +26,6 @@ from .history import knowledge_history, restore_candidate
 from .graph_api import router as graph_router
 from .migrate import require_schema
 from .repositories import chat, graph
-from .runtime_diagnostics import request_diagnostics, run_diagnostics, runtime_metrics
 from .runtime_telemetry import configure_runtime_logging
 from .schemas import AssertionRestore, CreateChat, Finalize, Message
 
@@ -73,51 +74,45 @@ async def create_chat(request: Request, graph_id: UUID, owner: Owner, body: Crea
 async def state(request: Request, graph_id: UUID, chat_id: UUID, owner: Owner):
     async with request.app.state.sessions.begin() as db:
         await chat(db, graph_id, chat_id, owner, lock=True)
-        messages = await rows(db, """SELECT m.id,role,content,intent,a.filename FROM studio_chat_message m
+        messages = await rows(db, """SELECT m.id,role,content,intent,a.filename,
+                                     m.response->>'task_id' AS task_id,m.response->'revision' AS revision,
+                                     m.response->'context' AS context,
+                                     CASE WHEN role='assistant' THEN 'markdown' ELSE 'text' END AS format FROM studio_chat_message m
                                      LEFT JOIN studio_attachment a ON a.message_id=m.id WHERE m.chat_id=:id
                                      ORDER BY m.created_at DESC,m.role,m.id LIMIT 100""", id=chat_id)
         tasks = await rows(db, """SELECT t.id,t.intent,t.status,t.revision,t.deferred_revision,t.parent_task_id,
-                                  latest.id AS run_id,latest.outcome,latest.outcome_message,
+                                  left(origin.instructions->>0,80) AS topic,
+                                  ARRAY(SELECT s.revision FROM studio_change_set s WHERE s.task_id=t.id
+                                      AND s.status='SUPERSEDED' ORDER BY s.revision DESC LIMIT 20) AS versions,
+                                  latest.id AS run_id,latest.status='SUPERSEDED' AS stopped,latest.outcome,latest.outcome_message,
                                   c.id AS change_set_id,c.snapshot_hash,c.snapshot_version,
                                   CASE WHEN c.status='PENDING' THEN c.operations END AS operations,
                                   c.base_knowledge_revision
                                   FROM studio_agent_task t
-                                  LEFT JOIN LATERAL (SELECT r.id,r.outcome,r.outcome_message
+                                  JOIN studio_task_revision origin ON origin.task_id=t.id AND origin.number=1
+                                  LEFT JOIN LATERAL (SELECT r.id,r.status,r.outcome,r.outcome_message
                                     FROM studio_agent_run r WHERE r.task_id=t.id AND r.revision=t.revision
                                     ORDER BY r.created_at DESC,r.id DESC LIMIT 1) latest ON true
                                   LEFT JOIN studio_change_set c
                                   ON c.task_id=t.id AND c.status IN ('PENDING','FINALIZED') WHERE t.chat_id=:id
                                   ORDER BY t.created_at DESC,t.id DESC LIMIT 100""", id=chat_id)
+        await hydrate(db, chat_id, tasks)
         cursor = await one(db, "SELECT coalesce(max(id),0) AS id FROM studio_event_log WHERE chat_id=:id", id=chat_id)
         current = await graph(db, graph_id, owner)
         return {"messages": list(reversed(messages)), "tasks": tasks, "cursor": str(cursor["id"]),
                 "knowledge_revision": current["knowledge_revision"]}
 
 
-@router.get("/chats/{chat_id}/requests/{request_id}/diagnostics")
-async def diagnose_request(request: Request, graph_id: UUID, chat_id: UUID, request_id: UUID, owner: Owner):
+@router.get("/chats/{chat_id}/tasks/{task_id}/versions/{version}")
+async def historical_candidate(request: Request, graph_id: UUID, chat_id: UUID, task_id: UUID,
+                               version: int, owner: Owner):
+    from .topics import snapshot
     async with request.app.state.sessions.begin() as db:
-        await execute(db, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         await chat(db, graph_id, chat_id, owner)
-        return await request_diagnostics(db, chat_id, request_id)
-
-
-@router.get("/chats/{chat_id}/runs/{run_id}/diagnostics")
-async def diagnose_run(request: Request, graph_id: UUID, chat_id: UUID, run_id: UUID, owner: Owner,
-                       after: Annotated[int, Query(ge=0, le=9223372036854775807)] = 0,
-                       limit: Annotated[int, Query(ge=1, le=200)] = 100):
-    async with request.app.state.sessions.begin() as db:
-        await execute(db, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        await chat(db, graph_id, chat_id, owner)
-        return await run_diagnostics(db, chat_id, run_id, after, limit)
-
-
-@router.get("/chats/{chat_id}/runtime-metrics")
-async def read_runtime_metrics(request: Request, graph_id: UUID, chat_id: UUID, owner: Owner,
-                               hours: Annotated[int, Query(ge=1, le=720)] = 24):
-    async with request.app.state.sessions() as db:
-        await chat(db, graph_id, chat_id, owner)
-        return await runtime_metrics(db, chat_id, hours)
+        item = await snapshot(db, chat_id, task_id, version)
+        if not item:
+            raise Problem(404, "没有找到该版本的候选")
+        return item
 
 
 @router.post("/chats/{chat_id}/messages")
@@ -133,6 +128,31 @@ async def upload_message(request: Request, graph_id: UUID, chat_id: UUID, owner:
                      await attachment.read(MAX_FILE_BYTES + 1))
     body = Message(request_id=request_id, content=content.strip() or "从附件抽取知识")
     return await submit(request.app.state.sessions, graph_id, chat_id, owner, body, upload)
+
+
+@router.post("/chats/{chat_id}/tasks/{task_id}/stop")
+async def stop_run(request: Request, graph_id: UUID, chat_id: UUID, task_id: UUID,
+                   owner: Owner, run_id: UUID, revision: int):
+    from .retry_policy import DOCUMENT_RETRY
+    from .step_executor import abandon_attempts
+    from .repositories import event
+    async with request.app.state.sessions.begin() as db:
+        await chat(db,graph_id,chat_id,owner,lock=True)
+        run = await one(db, """SELECT r.*,t.chat_id,t.deferred_revision FROM studio_agent_run r
+            JOIN studio_agent_task t ON t.id=r.task_id
+            WHERE t.chat_id=:chat AND t.id=:task AND r.id=:run AND r.revision=:version
+            AND t.revision=r.revision FOR UPDATE OF r,t""",chat=chat_id,task=task_id,run=run_id,version=revision)
+        if not run or run["status"] not in ("QUEUED","RUNNING","SUPERSEDED"):
+            raise Problem(409,"运行状态已变化，请刷新")
+        if run["status"]!="SUPERSEDED":
+            await abandon_attempts(db,run,DOCUMENT_RETRY,terminal_error="SUPERSEDED")
+            await execute(db, """UPDATE studio_agent_run SET status='SUPERSEDED',generation=generation+1,
+                lease_owner=NULL,lease_until=NULL WHERE id=:id""",id=run_id)
+            await execute(db, """UPDATE studio_agent_task SET status='FAILED',deferred_revision=NULL
+                WHERE id=:id""",id=task_id)
+            await event(db,chat_id,"run_finished",task_id=str(task_id),run_id=str(run_id),
+                        revision=revision,status="SUPERSEDED",error_code="USER_STOPPED")
+        return {"stopped":True}
 
 
 @router.post("/chats/{chat_id}/tasks/{task_id}/retry")
@@ -234,9 +254,10 @@ async def event_stream(sessions, chat_id, cursor, expires, *, scope=None):
     next_keepalive = 0.0
     while time.time() < cutoff:
         async with sessions() as db:
-            events = await rows(db, """SELECT id,event_type,payload FROM studio_event_log
+            events = await rows(db, f"""SELECT id,created_at,event_type,payload FROM studio_event_log
                                        WHERE chat_id=:chat AND id>:cursor
-                                       AND event_type NOT IN ('run_claimed','run_yielded','run_finished')
+                                       AND (event_type NOT IN ('run_claimed','run_yielded','run_finished','progress','step')
+                                            OR {VISIBLE} OR (event_type='run_finished' AND payload->>'status'='DONE'))
                                        ORDER BY id LIMIT 100""",
                                 chat=chat_id, cursor=cursor)
             if scope:
@@ -247,7 +268,14 @@ async def event_stream(sessions, chat_id, cursor, expires, *, scope=None):
             yield f"event: knowledge_revision\ndata: {last_revision}\n\n"
         for entry in events:
             cursor = entry["id"]
-            data = json.dumps(entry["payload"], ensure_ascii=False)
+            if entry["event_type"] in ("progress", "step"):
+                payload = activity(entry)
+                entry["event_type"] = "progress"
+            else:
+                # Other events invalidate the client snapshot. Keep internal fields on the server.
+                payload = {k:entry["payload"][k] for k in ("task_id","run_id","revision","operation_count","change_set_id")
+                           if k in entry["payload"]}
+            data = json.dumps(payload, ensure_ascii=False)
             yield f"id: {cursor}\nevent: {entry['event_type']}\ndata: {data}\n\n"
         if events:
             continue
@@ -265,7 +293,10 @@ async def stream(request: Request, graph_id: UUID, chat_id: UUID, identity=Depen
     sessions = request.app.state.sessions
     async with sessions() as db:
         await chat(db, graph_id, chat_id, owner)
-    return StreamingResponse(event_stream(sessions, chat_id, last_event_id, expires, scope=(graph_id, owner)), media_type="text/event-stream",
+    source = event_stream(sessions, chat_id, last_event_id, expires, scope=(graph_id, owner))
+    if live_draft.enabled():
+        source = request.app.state.drafts.merge(chat_id, source)
+    return StreamingResponse(source, media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"})
 
 
@@ -277,7 +308,14 @@ async def lifespan(app: FastAPI):
     app.state.engine = engine
     try:
         await require_schema(engine)
-        yield
+        app.state.drafts = live_draft.Hub()
+        listener = asyncio.create_task(app.state.drafts.listen(engine)) if live_draft.enabled() else None
+        try:
+            yield
+        finally:
+            if listener:
+                listener.cancel()
+                await asyncio.gather(listener, return_exceptions=True)
     finally:
         await engine.dispose()
 

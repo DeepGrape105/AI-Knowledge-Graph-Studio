@@ -1,7 +1,9 @@
 import asyncio
+from . import debug_calls
 import json
 import math
 import os
+from . import live_draft
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from time import monotonic, perf_counter
@@ -143,6 +145,13 @@ class Provider:
             entry = {"request_no": len(requests) + 1, "kind": kind, "model": model,
                      "started_at": datetime.now(timezone.utc).isoformat()}
             requests.append(entry)
+        async def send():
+            if body.get("stream") and live_draft.preview.get():
+                return await live_draft.stream_response(self.client, endpoint, self.headers(key), body)
+            return await self.client.post(endpoint, json=body, headers=self.headers(key))
+
+        wall_start = datetime.now(timezone.utc)
+        failure = None
         started = perf_counter()
         status = None
         response = None
@@ -153,15 +162,16 @@ class Provider:
                     raise httpx.ReadTimeout("Permit dispatch deadline elapsed")
                 try:
                     async with asyncio.timeout(remaining):
-                        response = await self.client.post(endpoint, json=body, headers=self.headers(key))
+                        response = await send()
                 except TimeoutError as error:
                     raise httpx.ReadTimeout("Provider total timeout") from error
             else:
-                response = await self.client.post(endpoint, json=body, headers=self.headers(key))
+                response = await send()
             status = response.status_code
             response.raise_for_status()
             return response
         except Exception as error:
+            failure = error
             if entry is not None:
                 entry["error_code"] = DOCUMENT_RETRY.classify(error).code
             raise
@@ -174,6 +184,9 @@ class Provider:
                 entry.update(latency_ms=duration, http_status=status)
             if permit and response is not None:
                 await finish(permit, response)
+            if kind == "chat":
+                await debug_calls.record(wall_start, duration, model, body, response, failure,
+                                         entry["request_no"] if entry else 1)
 
     def charge(self, usage, estimate, output):
         tracked = step_model_call.get()
@@ -216,6 +229,8 @@ class Provider:
 
     async def call(self, messages, *, tools=(), schema=None, validate=True):
         body = self.request_body(messages, tools=tools, schema=schema)
+        if live_draft.preview.get() is not None:
+            body.update(stream=True, stream_options={"include_usage": True})
         result, estimate = await self.request(self.url, body, "STUDIO_MODEL_KEY", self.budget.max_output)
         if step_model_call.get() and step_model_call.get().durable_budget and isinstance(result, dict):
             self.charge(result.get("usage"), estimate, {})

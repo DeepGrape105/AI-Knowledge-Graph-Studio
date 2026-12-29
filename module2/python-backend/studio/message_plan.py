@@ -23,11 +23,13 @@ class Action:
     timing: Timing = "default"
     source_text: str | None = None
     task_from: str | None = None
+    semantics: dict | None = None
 
 
 @dataclass(frozen=True)
 class MessagePlan:
     actions: tuple[Action, ...]
+    decision: dict | None = None
 
     def ordered(self) -> list[Action]:
         dependencies = {action.id: [item.action_id for item in action.depends_on] for action in self.actions}
@@ -68,6 +70,7 @@ def compile_plan(draft: PlannerDraft) -> MessagePlan:
             id=action_id, kind=action.kind, content=action.content, depends_on=tuple(dependencies), target=target,
             timing=action.timing if isinstance(action, DraftImprove) else "default",
             source_text=action.source_text if isinstance(action, DraftDocument) else None, task_from=task_from,
+            semantics=action.semantics.model_dump() if action.semantics else None,
         ))
     plan = MessagePlan(tuple(actions))
     try:

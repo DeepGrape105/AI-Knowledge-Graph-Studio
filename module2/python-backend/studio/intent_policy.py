@@ -64,7 +64,7 @@ async def resolve_target(db, chat_id, body, action, outcomes):
     if action.task_from:
         return UUID(outcomes[action.task_from]["task_id"])
     if (isinstance(action.target, SelectedTask) and body.task_id
-            and refers_to_selected_task(body.content) and refers_to_selected_task(action.content)):
+            and (body.routing or (refers_to_selected_task(body.content) and refers_to_selected_task(action.content)))):
         return body.task_id
     if isinstance(action.target, NamedTask):
         matches = await rows(db, """SELECT t.id FROM studio_agent_task t
@@ -103,11 +103,18 @@ async def task_decision(db, chat_id, body, action, dependency_results, outcomes)
         body.task_id is None or body.task_id == task_id
     )
     last = task["deferred_revision"] or task["revision"]
+    if body.base_revision:
+        from .topics import snapshot
+        if not await snapshot(db, chat_id, task_id, body.base_revision):
+            raise PolicyRejection(409, "该版本已不可用，请重新选择")
     prior = await one(db, """SELECT instructions,dependency_results FROM studio_task_revision
         WHERE task_id=:id AND number=:n""",
-                      id=task_id, n=last)
+                      id=task_id, n=body.base_revision or last)
     instructions = [*prior["instructions"], content]
-    dependency_results = [*prior["dependency_results"], *dependency_results]
+    highest = await one(db,"SELECT max(number) AS n FROM studio_task_revision WHERE task_id=:id",id=task_id)
+    last = max(last,highest["n"])
+    dependency_results = [item for item in prior["dependency_results"]
+                          if item.get("action_id") != "previous_answer" and not item.get("action_id","").startswith("message/")] + dependency_results
     if sum(map(len, instructions)) + sum(len(item["answer"]) for item in dependency_results) > 64000:
         raise PolicyRejection(422, "任务累计输入超过长度限制，请开启新任务")
     active = await one(db, """SELECT id FROM studio_agent_run WHERE task_id=:id AND revision=:revision

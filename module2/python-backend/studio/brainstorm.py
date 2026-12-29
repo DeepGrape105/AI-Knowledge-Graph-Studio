@@ -11,8 +11,11 @@ def direct_topic(text):
 
 def empty_topic(run, context, has_documents):
     return (os.getenv("STUDIO_FAST_BRAINSTORM") == "1"
-            and run["intent"] == "BRAINSTORM" and run["revision"] == 1
+            and run["intent"] == "BRAINSTORM"
             and run["base_knowledge_revision"] == 0 and not has_documents
-            and context["task"]["action"] == "CREATE_TASK"
-            and not context.get("dependency_results") and not any(context["subgraph"].values())
-            and direct_topic(run["instructions"][0]))
+            and not any(context["subgraph"].values())
+            and ((run["revision"] == 1 and context["task"]["action"] == "CREATE_TASK" and not context.get("dependency_results")
+                  and direct_topic(run["instructions"][0]))
+                 or (run["revision"] > 1 and context["task"]["action"] == "IMPROVE" and context.get("prior_candidate")
+                     and context.get("scope", {}).get("source") not in ("graph", "shared")
+                     and direct_topic(run["instructions"][0]))))

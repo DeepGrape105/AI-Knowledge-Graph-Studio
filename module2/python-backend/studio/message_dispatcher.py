@@ -1,17 +1,26 @@
+from uuid import UUID
+
+from .db import rows
 from .intent_policy import PolicyRejection, task_decision
 from .question_handler import answer_question
 from .task_service import schedule
 
 
-async def dispatch(db, graph_id, chat_id, message_id, knowledge, body, actions):
+async def dispatch(db, graph_id, chat_id, message_id, knowledge, body, actions, routing, prepared):
     outcomes = {}
     scheduled_task = None
     for action in actions:
         results = [{"action_id": dep.action_id, "answer": outcomes[dep.action_id]["answer"]}
                    for dep in action.depends_on if dep.result == "ANSWER"]
+        if routing and routing["messages"]:
+            records = await rows(db, """SELECT id,content FROM studio_chat_message WHERE chat_id=:chat
+                AND id=ANY(CAST(:ids AS uuid[])) ORDER BY created_at,id""",
+                chat=chat_id, ids=[UUID(i) for i in routing["messages"]])
+            results.extend({"action_id":"message/"+str(m["id"]),"answer":m["content"][:4000]} for m in records)
         if action.kind == "QUESTION":
             details = await answer_question(db, graph_id, chat_id, knowledge["title"], action.content,
-                                            message_id, action.id, [result["answer"] for result in results])
+                                            message_id, action.id, [result["answer"] for result in results],
+                                            body.task_id if body.routing else None, body.base_revision, prepared.get(action.id))
             intent = "QUESTION"
         else:
             decision = await task_decision(db, chat_id, body, action, results, outcomes)

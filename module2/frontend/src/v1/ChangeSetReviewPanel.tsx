@@ -1,3 +1,4 @@
+import { relationTypes } from './relationTypes';
 import type { FormEvent } from 'react';
 import type { GraphChangeSet, ChangeSetDetail, ChangeOperation, OperationDetail, ChangeOperationEdit, ReviewDecision,
   SemanticReviewReport } from './changeSetTypes';
@@ -215,7 +216,7 @@ export function ChangeSetReviewPanel({ snapshot, changeSets, changeSet, selected
           <label htmlFor="v1-candidate-relation-label">关系标签</label><input id="v1-candidate-relation-label" name="relationLabel" defaultValue={selected.relationLabel ?? ''} />
           <label htmlFor="v1-candidate-category">关系类别</label>
           <select id="v1-candidate-category" name="relationCategory" defaultValue={selected.relationCategory ?? 'OTHER'}>
-            {['OTHER', 'IS_A', 'PART_OF', 'CAUSES', 'RELATED_TO', 'SUPPORTS', 'CONTRADICTS'].map(category => <option key={category}>{category}</option>)}
+            {Object.entries(relationTypes).map(([category, text]) => <option key={category} value={category}>{text}</option>)}
           </select>
         </>}
         <button type="submit" disabled={busy || selected.status === 'APPLIED'}>保存候选修改并重算依赖</button>

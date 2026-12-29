@@ -60,7 +60,7 @@ def test_planner_draft_exposes_discriminated_kinds_and_no_internal_identifiers()
     assert set(action_schema["discriminator"]["mapping"]) == {"QUESTION", "CREATE_TASK", "IMPROVE",
                                                                 "FOLLOW_UP", "DOCUMENT"}
     assert set(schema["$defs"]["DraftImprove"]["properties"]["target"]["discriminator"]["mapping"]) == {
-        "named_task", "selected_task", "unresolved", "none",
+        "task_ref", "named_task", "selected_task", "unresolved", "none",
     }
     assert schema["$defs"]["DraftDependency"]["properties"]["action_index"]["type"] == "integer"
     encoded = json.dumps(schema)

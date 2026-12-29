@@ -89,7 +89,8 @@ def facts(graph,content):
     return None,"INSUFFICIENT_EVIDENCE"
 
 
-async def answer_question(db, graph_id, chat_id, title, content, message_id, action_id, prior_answers):
+async def answer_question(db, graph_id, chat_id, title, content, message_id, action_id, prior_answers,
+                          task_id=None, base_revision=None, prepared=None):
     # commit_plan already owns the Chat and graph locks. Recover scope without taking another connection.
     scope=await one(db,"""SELECT c.graph_id,c.owner_user_id,g.knowledge_revision AS base_knowledge_revision
         FROM studio_chat c JOIN v1_graph g ON g.id=c.graph_id AND g.owner_user_id=c.owner_user_id
@@ -97,7 +98,13 @@ async def answer_question(db, graph_id, chat_id, title, content, message_id, act
     if not scope:
         raise ValueError("Invalid Chat graph scope")
     outcome=None
-    if COUNT.search(content) and re.match(
+    from .topics import snapshot
+    from .answers import describe
+    draft = await snapshot(db, chat_id, task_id, base_revision) if task_id else None
+    candidate = prepared or (describe(draft, content) if draft else None)
+    if candidate:
+        answer = candidate
+    elif COUNT.search(content) and re.match(
             r"^(?:请问|请统计|统计|问[：:])?\s*(?:当前|这个|本|该)?(?:正式)?(?:知识)?(?:图谱|图中|图里)?"
             r"(?:中|内|里|的)?(?:一共|总共|共有|有|共)?\s*(?:多少|几|概念|关系|节点|边|断言|how many)", content.strip(),re.I):
         totals=await one(db, """SELECT

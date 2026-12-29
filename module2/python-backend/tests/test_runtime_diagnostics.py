@@ -11,13 +11,13 @@ from test_workflow_replay import ModelStub, finish_task
 
 
 async def report(f, task, suffix=""):
-    response = await f.client.get(f"{f.url}/runs/{task['run_id']}/diagnostics{suffix}")
+    response = await f.dev.get(f"{f.url}/runs/{task['run_id']}/diagnostics{suffix}")
     assert response.status_code == 200, response.text
     return response.json()
 
 
 async def request_trace(f, request_id):
-    response = await f.client.get(f"{f.url}/requests/{request_id}/diagnostics")
+    response = await f.dev.get(f"{f.url}/requests/{request_id}/diagnostics")
     assert response.status_code == 200, response.text
     return response.json()
 
@@ -87,7 +87,7 @@ async def test_request_through_retry_attempt_and_candidate(f):
     assert claims[0]["delay_ms"] >= 2000 and all(item["request_id"] == request_id for item in claims)
     assert timeline[-1]["event"] == "candidate" and "operations" not in timeline[-1]
     assert private_marker not in json.dumps([origin, result, timeline])
-    metrics_response = await f.client.get(f.url + "/runtime-metrics?hours=1")
+    metrics_response = await f.dev.get(f.url + "/runtime-metrics?hours=1")
     assert metrics_response.status_code == 200, metrics_response.text
     metrics = metrics_response.json()
     assert metrics["queue_samples"] == 2 and metrics["queue_p95_ms"] >= metrics["queue_p50_ms"]
@@ -118,16 +118,16 @@ async def test_failed_run_explains_dependencies_and_is_chat_scoped(f):
     blocked = {item["step_key"]: item for item in failure["attention_steps"] if item["status"] == "BLOCKED"}
     assert blocked["research/2/model"]["blocked_by"] == {"research/1/model": "HTTP_400"}
     assert blocked["publish/candidate"]["attempt_count"] == 0
-    assert (await f.client.get(f.url + "/runtime-metrics")).json()["run_success_rate"] == 0
+    assert (await f.dev.get(f.url + "/runtime-metrics")).json()["run_success_rate"] == 0
 
     other_chat = uuid4()
     assert (await f.client.post(f.base, json={"id": str(other_chat), "title": "Other chat"})).status_code == 200
     other_url = f"{f.base}/{other_chat}"
-    assert (await f.client.get(f"{other_url}/runs/{task['run_id']}/diagnostics")).status_code == 404
-    assert (await f.client.get(f"{other_url}/requests/{failure['run']['request_id']}/diagnostics")).status_code == 404
-    empty = (await f.client.get(other_url + "/runtime-metrics")).json()
+    assert (await f.dev.get(f"{other_url}/runs/{task['run_id']}/diagnostics")).status_code == 404
+    assert (await f.dev.get(f"{other_url}/requests/{failure['run']['request_id']}/diagnostics")).status_code == 404
+    empty = (await f.dev.get(other_url + "/runtime-metrics")).json()
     assert empty["queue_samples"] == empty["model_requests"] == 0 and empty["run_success_rate"] is None
-    assert (await f.client.get(f.url + "/runtime-metrics", headers={"Authorization": ""})).status_code == 401
+    assert (await f.dev.get(f.url + "/runtime-metrics", headers={"X-Developer-Key": ""})).status_code == 401
 
 
 @scenario
@@ -178,7 +178,7 @@ async def test_manual_document_retry_has_its_own_request_on_same_revision(f):
     assert diagnosis["run"]["request_id"] == retry_id and diagnosis["run"]["revision"] == task["revision"]
     assert diagnosis["terminal"]["event"] == "candidate"
     assert model.calls == {"generate": 2}
-    assert (await f.client.get(f.url + "/runtime-metrics")).json()["retries"] == 0
+    assert (await f.dev.get(f.url + "/runtime-metrics")).json()["retries"] == 0
 
 
 @scenario

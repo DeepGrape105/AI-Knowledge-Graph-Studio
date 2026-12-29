@@ -1,0 +1,73 @@
+.kn-example {
+  display: block;
+  color: #176354;
+  margin-top: 3px;
+}
+.kn-draft {
+  margin: 0 0 12px;
+  padding: 13px 16px;
+  border-radius: 12px;
+  background: #f2f9f6;
+  color: #284943;
+  line-height: 1.65;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.kn-draft header,
+.kn-draft footer,
+.kn-draft .kn-edge {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #157565;
+  font-size: 13px;
+  flex-wrap: wrap;
+}
+.kn-draft header small {
+  margin-left: auto;
+}
+.kn-draft .kn-intro {
+  margin-top: 7px;
+}
+.kn-draft .kn-term {
+  margin-top: 9px;
+  border-left: 2px solid #7abcaf;
+  padding-left: 10px;
+}
+.kn-draft .kn-edge,
+.kn-draft .kn-fact {
+  margin-top: 10px;
+}
+.kn-draft .kn-edge b {
+  color: #174941;
+  background: #fff;
+  border: 1px solid #d2e7de;
+  padding: 2px 8px;
+  border-radius: 7px;
+}
+.kn-draft footer:not(:empty) {
+  border-top: 1px solid #deede7;
+  margin-top: 12px;
+  padding-top: 8px;
+  color: #537770;
+  font-size: 12px;
+}
+.kn-draft > :nth-last-child(2)::after {
+  content: '';
+  display: inline-block;
+  width: 5px;
+  height: 10px;
+  background: #1a8977;
+  border-radius: 1px;
+  margin-left: 4px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .kn-draft > :nth-last-child(2)::after {
+    animation: kn-cursor 1s infinite alternate;
+  }
+}
+@keyframes kn-cursor {
+  to {
+    opacity: 0.2;
+  }
+}

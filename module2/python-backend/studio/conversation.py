@@ -1,4 +1,5 @@
 import asyncio
+from . import answers, debug_calls, topics
 import logging
 import os
 from time import perf_counter
@@ -25,14 +26,23 @@ async def planner_context(db, chat_id, selected, conversation, knowledge):
         JOIN studio_task_revision v ON v.task_id=t.id AND v.number=1
         LEFT JOIN studio_agent_run r ON r.task_id=t.id AND r.revision=t.revision
           AND r.status IN ('QUEUED','RUNNING')
-        WHERE t.chat_id=:id ORDER BY (t.id=CAST(:selected AS uuid)) DESC, t.created_at DESC, t.id DESC
-        LIMIT 12""", id=chat_id, selected=selected)
+        WHERE t.chat_id=:id ORDER BY (t.id=CAST(:selected AS uuid)) DESC, t.created_at DESC, t.id DESC""", id=chat_id, selected=selected)
     return {"chat_title": conversation["title"], "graph_title": knowledge["title"],
             "selected_task_id": selected, "tasks": tasks}
 
 
 async def submit(sessions, graph_id: UUID, chat_id: UUID, owner: UUID, body: Message, upload: Upload | None = None):
     payload = body.model_dump(mode="json")
+    for key in ("routing", "base_revision", "operation", "expected_revision", "expected_status"):
+        if payload[key] is None:
+            payload.pop(key)
+    for key in ("references", "message_ids"):
+        if not payload[key]:
+            payload.pop(key)
+    if not body.routing and (body.operation or body.references or body.message_ids):
+        raise Problem(422, "引用需要会话模式")
+    if body.base_revision and (body.routing != "reference" or not body.task_id):
+        topics.clarify()
     if not body.shared_attachment_ids:
         payload.pop("shared_attachment_ids")  # Preserve existing request receipts.
     digest = fingerprint({"message": payload, "filename": upload.filename,
@@ -48,16 +58,40 @@ async def submit(sessions, graph_id: UUID, chat_id: UUID, owner: UUID, body: Mes
             conversation = await chat(db, graph_id, chat_id, owner)
             knowledge = await graph(db, graph_id, owner)
             context = await planner_context(db, chat_id, body.task_id, conversation, knowledge)
+            if body.routing:
+                await topics.enrich(db, graph_id, chat_id, body, context, knowledge)
 
         # External planning runs with no open database transaction.
         started = perf_counter()
+        capture = debug_calls.scope.set((sessions, chat_id, body.request_id, None, None, None))
         trace = planning_requests.set(metrics["provider_requests"])
         deadline = asyncio.get_running_loop().time() + min(18, float(os.getenv("STUDIO_ADMISSION_PLANNER_SECONDS", "10")))
         admission = planning_scope.set((sessions, token, uuid5(chat_id, str(body.request_id)), deadline))
         try:
-            plan = await plan_message(body, context, upload)
+            if body.routing and not upload:
+                plan = topics.shortcut(body, context)
+                source = "ui" if body.operation else "explicit"
+                if plan is None:
+                    if os.getenv("STUDIO_MODEL_URL"):
+                        source = "planner"
+                        plan = await plan_message(body, context, None)
+                    else:
+                        source = "offline"
+                        plan = topics.offline(body, context)
+                body, plan = topics.bind(body, context, plan, source)
+                async with sessions() as db:
+                    body = await topics.resolve_objects(db, chat_id, body, plan, context)
+                validate_plan(plan, body.content, upload)
+                async with asyncio.timeout(max(0.1, 25 - (perf_counter()-started))):
+                    metrics["prepared"] = await answers.prepare(sessions, graph_id, owner, context, plan)
+                metrics["routing"] = plan.decision
+            else:
+                plan = await plan_message(body, context, upload)
+        except TimeoutError as error:
+            raise Problem(504,"问答超时，请重试",code="ANSWER_TIMEOUT") from error
         finally:
             planning_scope.reset(admission)
+            debug_calls.scope.reset(capture)
             planning_requests.reset(trace)
             metrics["plan_ms"] = elapsed_ms(started)
         result = await commit_plan(sessions, graph_id, chat_id, owner, body, upload, digest, token, plan, metrics)
@@ -73,6 +107,7 @@ async def submit(sessions, graph_id: UUID, chat_id: UUID, owner: UUID, body: Mes
             if previous is not None:
                 return previous
             await release_claim(db, chat_id, body.request_id, token)
+        await debug_calls.rejection(sessions, chat_id, body.request_id, error)
         runtime_log(logger, logging.WARNING, "message_dispatch_failed", request_id=body.request_id, chat_id=chat_id,
                     error_code=error.code, error_category=error_category(error.code), status=error.status,
                     planning=metrics)
@@ -91,6 +126,7 @@ async def commit_plan(sessions, graph_id, chat_id, owner, body, upload, digest, 
         if source:
             await reserve_upload(db, owner, len(source.payload))
         knowledge = await graph(db, graph_id, owner, lock=True)
+        await topics.recheck(db,chat_id,body,plan,knowledge)
         message_id = uuid4()
         actions = plan.ordered()
         intent = "COMPOSITE" if len(actions) > 1 else actions[0].kind
@@ -100,8 +136,10 @@ async def commit_plan(sessions, graph_id, chat_id, owner, body, upload, digest, 
                       intent=intent, digest=digest)
         if source:
             await attach(db, message_id, source)
-        outcomes = await dispatch(db, graph_id, chat_id, message_id, knowledge, body, actions)
+        outcomes = await dispatch(db, graph_id, chat_id, message_id, knowledge, body, actions, plan.decision, metrics.pop("prepared", {}))
         result = {"intent": intent, "message_id": str(message_id), "actions": outcomes}
+        if body.routing:
+            result["context"] = {"routing": body.routing, **(plan.decision or {})}
         if len(outcomes) == 1:
             result["intent"] = outcomes[0]["intent"]
         questions = [outcome for outcome in outcomes if "answer" in outcome]

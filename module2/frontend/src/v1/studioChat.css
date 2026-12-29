@@ -47,13 +47,6 @@
 .studio-history-detail details { margin-block: 8px; }
 .studio-history-detail p { overflow-wrap: anywhere; }
 .studio-history-detail fieldset label { justify-content: flex-start; margin-block: 8px; }
-.studio-run-diagnostics { margin-block: 0.6rem; padding: 0.65rem; border: 1px solid var(--border-color, #cad3df); border-radius: 0.4rem; }
-.studio-run-diagnostics header { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
-.studio-run-diagnostics dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.3rem 0.6rem; }
-.studio-run-diagnostics dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
-.studio-run-diagnostics ol { max-height: 17rem; overflow: auto; padding-inline-start: 1.6rem; }
-.studio-run-diagnostics li { margin-block: 0.35rem; overflow-wrap: anywhere; }
-.studio-run-diagnostics li small { display: block; }
 
 .studio-chat { max-height: calc(100dvh - 52px); overflow-y: auto; }
 .studio-materials { margin: 6px 0; font-size: 13px; overflow-wrap: anywhere; }

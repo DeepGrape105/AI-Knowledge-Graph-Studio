@@ -1,0 +1,27 @@
+# Local development only. Never include this file in the product deployment.
+services:
+  python-api:
+    environment:
+      STUDIO_DEBUG_CALLS: "1"
+  python-worker:
+    environment:
+      STUDIO_DEBUG_CALLS: "1"
+  diagnostics:
+    image: ${COMPOSE_PROJECT_NAME:-ai-knowledge-graph-studio}-python
+    pull_policy: never
+    restart: "no"
+    command: ["uvicorn","devtools.server:app","--host","0.0.0.0","--port","18332","--no-access-log"]
+    environment:
+      STUDIO_DB_HOST: postgres
+      STUDIO_DB_NAME: studio_graph
+      STUDIO_DB_USER: studio
+      STUDIO_DB_PASSWORD: ${STUDIO_DB_PASSWORD:?Set STUDIO_DB_PASSWORD}
+      STUDIO_DEBUG_CALLS: "1"
+    volumes:
+      - ./module2/python-backend/devtools:/app/devtools:ro
+      - ./module2/frontend/devtools/dist:/viewer:ro
+    ports:
+      - "127.0.0.1:13332:18332"
+    read_only: true
+    tmpfs:
+      - /tmp

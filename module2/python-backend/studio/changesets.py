@@ -8,6 +8,7 @@ from . import graph_restore
 from .models import Concept, Relation
 from .repositories import chat, event, graph
 from .review import check_approvals
+from .relation_quality import coded, check_formal_paths
 from .snapshots import review_snapshot_v2
 
 
@@ -91,6 +92,9 @@ async def finalize(db, graph_id, chat_id, owner, candidate_id, body):
     revision = current["knowledge_revision"]
     if approved:
         check_approvals(approved, decisions)
+        if candidate["intent"]!="RESTORE":
+            if any(op["kind"]=="CREATE_RELATION" and coded(op["label"]) for op in approved):
+                raise Problem(422,"关系名称是内部类别，请拒绝该关系或重新生成候选")
         if revision != candidate["base_knowledge_revision"]:
             raise Problem(409, "正式图谱已有新修订，请重新生成候选", code="STALE_KNOWLEDGE")
         joint = candidate["intent"] == "RESTORE" and all("history_revision" in op for op in approved)
@@ -103,6 +107,7 @@ async def finalize(db, graph_id, chat_id, owner, candidate_id, body):
                 await remove(db, graph_id, legacy_removals)
         else:
             await verify_entities(db, graph_id, approved)
+            await check_formal_paths(db, graph_id, approved)
             await apply_creates(db, graph_id, approved)
             await bind(db, candidate, graph_id, owner, [op for op in approved if op["kind"] not in KINDS])
         await apply_assertions(db, candidate, graph_id, owner, approved, revision + 1)

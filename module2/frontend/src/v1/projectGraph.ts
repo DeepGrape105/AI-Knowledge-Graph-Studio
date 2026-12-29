@@ -11,6 +11,8 @@ export interface GraphProjection {
 }
 
 const relationColor = (category: string): string => ({
+  HAS_SUBTYPE: '#2563eb', HAS_PART: '#059669', DEPENDS_ON: '#9333ea', USES: '#0e7490',
+  APPLIED_TO: '#0369a1', PRODUCES: '#b45309', TRANSFORMS_INTO: '#be185d', HAS_PROPERTY: '#4f46e5', INFLUENCES: '#c2410c',
   IS_A: '#2563eb', PART_OF: '#059669', CAUSES: '#dc2626',
   RELATED_TO: '#7c3aed', SUPPORTS: '#0891b2', CONTRADICTS: '#ea580c',
 } as Record<string, string>)[category] ?? '#64748b';

@@ -3,6 +3,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
+RelationCategory = Literal["OTHER", "IS_A", "HAS_SUBTYPE", "PART_OF", "HAS_PART", "CAUSES", "DEPENDS_ON", "USES", "APPLIED_TO", "PRODUCES", "TRANSFORMS_INTO", "HAS_PROPERTY", "INFLUENCES", "RELATED_TO", "SUPPORTS", "CONTRADICTS"]
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
 Content = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=16000)]
 Digest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
@@ -18,10 +19,24 @@ class CreateChat(Input):
     title: Title
 
 
+class ObjectRef(Input):
+    kind: Literal["formal", "candidate", "history"]
+    id: UUID
+    version: int = Field(ge=0, le=2147483647)
+    task_id: UUID | None = None
+
+
 class Message(Input):
+    references: list[ObjectRef] = Field(default_factory=list, max_length=12)
+    message_ids: list[UUID] = Field(default_factory=list, max_length=12)
+    expected_revision: int | None = Field(default=None, ge=1)
+    expected_status: Literal["WORKING","REVIEW","FAILED","FINALIZED","RESPONDED"] | None = None
+    operation: Literal["expand","explain","delete","define"] | None = None
     shared_attachment_ids: list[UUID] = Field(default_factory=list, max_length=8)
     request_id: UUID
     content: Content
+    routing: Literal["auto", "reference", "new"] | None = None
+    base_revision: int | None = Field(default=None, ge=1, le=2147483647)
     task_id: UUID | None = None
     mode: Literal["AUTO", "STEER", "RESTART", "DEFER"] = "AUTO"
 
@@ -49,7 +64,7 @@ class CandidateRelation(Input):
     source: int = Field(ge=0)
     target: int = Field(ge=0)
     label: Title
-    category: Literal["OTHER", "IS_A", "PART_OF", "CAUSES", "RELATED_TO", "SUPPORTS", "CONTRADICTS"]
+    category: RelationCategory
     quotes: list[Quote] = Field(default_factory=list, max_length=4)
 
 

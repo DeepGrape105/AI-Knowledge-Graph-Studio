@@ -1,0 +1,338 @@
+.devx {
+  width: min(1440px, 96vw);
+  height: 92dvh;
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  border: none;
+  border-radius: 18px;
+  margin: auto;
+  background: #fff;
+  color: #183f39;
+  font:
+    14px/1.55 system-ui,
+    sans-serif;
+  overflow: hidden;
+  box-shadow: 0 18px 85px #102e3540;
+}
+.devx::backdrop {
+  background: #0a252866;
+  backdrop-filter: blur(4px);
+}
+.devx * {
+  box-sizing: border-box;
+}
+.devx[open],
+.devx main,
+.devx section,
+.devx aside {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.devx header,
+.devx nav,
+.devx footer,
+.dx-search,
+.devx button,
+.dx-summary > div:first-child,
+.devx button > span {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.devx header {
+  padding: 15px 20px;
+  border-bottom: 1px solid #dfe8e6;
+  color: #087268;
+}
+.devx strong {
+  font-size: 16px;
+}
+.devx header label,
+.dx-summary button {
+  margin-left: auto;
+}
+.devx button,
+.devx input {
+  font: inherit;
+  color: inherit;
+}
+.devx button {
+  background: white;
+  border: 1px solid #d8e5e2;
+  border-radius: 8px;
+  padding: 6px 10px;
+  cursor: pointer;
+  font-size: 13px;
+}
+.devx button:hover,
+.devx button[aria-pressed='true'] {
+  background: #e9f7f3;
+  border-color: #68b8a8;
+  color: #065f54;
+}
+.devx button:focus-visible {
+  outline: 2px solid #148778;
+}
+.dx-grid,
+.dx-work {
+  display: grid;
+  grid-template-columns: 245px minmax(0, 1fr);
+  min-height: 0;
+  flex: 1;
+}
+.dx-work {
+  grid-template-columns: 43% 57%;
+  border-top: 1px solid #dce8e6;
+}
+.devx aside,
+.devx section:first-child {
+  border-right: 1px solid #dce8e6;
+}
+.devx aside {
+  background: #f6f9f9;
+  padding: 18px 12px;
+  gap: 12px;
+}
+.dx-search {
+  background: #fff;
+  border: 1px solid #d8e5e2;
+  padding: 8px;
+  border-radius: 9px;
+}
+.devx select {
+  border: 1px solid #d8e5e2;
+  background: white;
+  padding: 8px;
+  border-radius: 8px;
+  color: #365a55;
+  font-size: 13px;
+}
+.dx-search input {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  font-size: 13px;
+}
+.dx-scroll {
+  overflow: auto;
+  flex: 1;
+  min-height: 0;
+  padding: 2px;
+  scrollbar-width: thin;
+}
+.devx section .dx-scroll {
+  padding: 12px 16px 20px;
+}
+.devx .dx-run,
+.devx .dx-step {
+  width: 100%;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+  text-align: left;
+  padding: 12px;
+  margin-bottom: 7px;
+  border-color: transparent;
+}
+.devx .dx-run {
+  background: transparent;
+}
+.devx .dx-step {
+  border-color: #e3ecea;
+}
+.devx button > span {
+  justify-content: space-between;
+}
+.devx button b {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.devx em,
+.devx i,
+.dx-tag {
+  font-size: 12px;
+  font-style: normal;
+  white-space: nowrap;
+  border-radius: 6px;
+  background: #e4f4ed;
+  color: #116755;
+  padding: 2px 6px;
+}
+.devx i,
+.devx em[data-state='FAILED'],
+.dx-error,
+.devx [role='alert'] {
+  background: #fff1eb;
+  color: #a03816;
+}
+.devx em[data-state='RUNNING'],
+.devx em[data-state='QUEUED'] {
+  background: #ebf0fc;
+  color: #315fab;
+}
+.devx small,
+.devx code,
+.devx dt,
+.devx label {
+  font-size: 12px;
+  color: #57716e;
+}
+.devx code {
+  overflow-wrap: anywhere;
+}
+.dx-summary {
+  padding: 16px 22px;
+}
+.dx-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  background: #f4f8f7;
+  margin-top: 14px;
+  border-radius: 10px;
+  padding: 12px 0;
+}
+.dx-metrics > div {
+  padding: 0 16px;
+  color: #57716e;
+  font-size: 12px;
+  border-left: 1px solid #deeae7;
+}
+.dx-metrics strong {
+  display: block;
+  font-size: 19px;
+  color: #153d36;
+  font-variant-numeric: tabular-nums;
+}
+.devx nav {
+  padding: 12px 16px 0;
+  gap: 5px;
+}
+.devx nav button {
+  border: 0;
+  padding: 6px 12px;
+}
+.devx .dx-gap {
+  display: block;
+  margin: 5px 12px 10px;
+  border-left: 2px dotted #cbd9d6;
+  padding-left: 10px;
+}
+.dx-track {
+  height: 4px;
+  background: #e5eeec;
+  border-radius: 5px;
+  position: relative;
+  overflow: hidden;
+}
+.dx-track span {
+  height: 100%;
+  background: #169581;
+  position: absolute;
+  min-width: 4px;
+  max-width: 100%;
+  border-radius: 5px;
+}
+[data-state='FAILED'] .dx-track span {
+  background: #d36a40;
+}
+.dx-info code {
+  display: block;
+  margin: 5px 0 14px;
+}
+.dx-info dl div {
+  display: grid;
+  grid-template-columns: 92px 1fr;
+  border-bottom: 1px solid #edf2f1;
+  padding: 9px 0;
+}
+.dx-info dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.devx pre {
+  font:
+    12.5px/1.7 Consolas,
+    monospace;
+  background: #f4f8f7;
+  padding: 14px;
+  border-radius: 9px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: #183e39;
+  user-select: text;
+}
+.devx summary {
+  cursor: pointer;
+  padding: 9px 0;
+  overflow-wrap: anywhere;
+}
+.dx-error {
+  padding: 12px;
+  border-radius: 9px;
+}
+.dx-error pre {
+  background: #fff9f5;
+  color: inherit;
+}
+.devx p {
+  margin: 6px 0;
+}
+@media (max-width: 1040px) {
+  .dx-tag {
+    display: none;
+  }
+  .dx-grid {
+    grid-template-columns: 195px 1fr;
+  }
+  .devx nav button {
+    padding: 5px 7px;
+  }
+}
+@media (max-width: 780px) {
+  .devx {
+    overflow: auto;
+  }
+  .devx header,
+  .dx-summary > div:first-child {
+    flex-wrap: wrap;
+    padding: 10px;
+  }
+  .dx-grid,
+  .dx-work {
+    display: block;
+  }
+  .devx aside {
+    max-height: 235px;
+  }
+  .dx-metrics {
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+  .dx-summary {
+    padding: 8px;
+  }
+  .devx section .dx-scroll {
+    max-height: 48vh;
+    flex: auto;
+  }
+  .devx header label {
+    display: none;
+  }
+  .devx header button:first-of-type {
+    margin-left: auto;
+  }
+  .devx nav {
+    padding: 8px;
+  }
+  .dx-grid {
+    flex: none;
+  }
+  .dx-summary button {
+    margin: 0;
+  }
+}

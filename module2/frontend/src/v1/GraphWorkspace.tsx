@@ -1,5 +1,6 @@
+import { relationTypes, isCategoryCode } from './relationTypes';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import ReactFlow, { Background, Controls, useReactFlow, type Connection, type Edge, type Node } from 'reactflow';
+import ReactFlow, { MarkerType, Background, Controls, useReactFlow, type Connection, type Edge, type Node } from 'reactflow';
 import { nodeTypes, edgeTypes } from '../flowConstants';
 import { RichTextEditor } from '../components/RichTextEditor';
 import { Brand, StudioArt } from '../components/StudioArt';
@@ -1164,7 +1165,9 @@ export function GraphWorkspace({ user, onLogout }: { user?: string; onLogout?: (
       (op.kind === 'CREATE_RELATION' || op.kind === 'RESTORE_RELATION') && !canvasEdgeIds.has(op.id)
       && !canvasEdgeIds.has(op.entity_id ?? '') && op.source && op.target ? [{
         id: op.id, source: boundEntities.get(op.source) ?? op.source,
-        target: boundEntities.get(op.target) ?? op.target, label: op.label, focusable: false,
+        target: boundEntities.get(op.target) ?? op.target,
+        label: isCategoryCode(op.label) ? '关系待修正' : op.label, focusable: false,
+        markerEnd: { type: MarkerType.ArrowClosed, color: '#398b80' },
         sourceHandle: 'right', targetHandle: 'left', data: { studioCandidate: true },
         style: { stroke: '#398b80', strokeDasharray: '5 4' },
       }] : []);
@@ -1352,7 +1355,7 @@ export function GraphWorkspace({ user, onLogout }: { user?: string; onLogout?: (
           </div>}
       </>}
       {import.meta.env.VITE_STUDIO_PYTHON === '1' && graphId
-        && <StudioChat key={`${graphId}:${historyTarget?.task_id ?? ''}`} graphId={graphId} initialTarget={historyTarget}
+        && <StudioChat formal={snapshot?.concepts ?? []} key={`${graphId}:${historyTarget?.task_id ?? ''}`} graphId={graphId} initialTarget={historyTarget}
           knowledgeRevision={edit.confirmed?.graph.id === graphId ? edit.confirmed.graph.knowledgeRevision : undefined}
           canApply={snapshot?.graph.id === graphId && edit.writer && edit.status === 'saved'
             && !edit.pending.length && !dirtyProperties
@@ -1436,8 +1439,8 @@ export function GraphWorkspace({ user, onLogout }: { user?: string; onLogout?: (
         <input id="v1-relation-label" value={relationLabel} onChange={event => setRelationLabel(event.target.value)} />
         <label htmlFor="v1-relation-category">类别</label>
         <select id="v1-relation-category" value={relationCategory} onChange={event => setRelationCategory(event.target.value)}>
-          {['OTHER', 'IS_A', 'PART_OF', 'CAUSES', 'RELATED_TO', 'SUPPORTS', 'CONTRADICTS'].map(category =>
-            <option key={category} value={category}>{category}</option>)}</select>
+          {Object.entries(relationTypes).map(([category, text]) =>
+            <option key={category} value={category}>{text}</option>)}</select>
         <label htmlFor="v1-relation-source">起点</label>
         <select id="v1-relation-source" value={relationSource} onChange={event => setRelationSource(event.target.value)}>
           {snapshot.concepts.map(concept => <option key={concept.id} value={concept.id}>{concept.label} · {concept.id.slice(0, 8)}</option>)}

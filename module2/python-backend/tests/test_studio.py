@@ -40,6 +40,13 @@ class Fixture:
             await execute(db, """INSERT INTO v1_graph(id,owner_user_id,creation_request_id,title,box_state)
                                  VALUES (:id,:owner,:id,'Test graph','DRAFT')""", id=self.graph, owner=self.owner)
         await stack.enter_async_context(app.router.lifespan_context(app))
+        from devtools.server import app as viewer
+        viewer.state.sessions = self.sessions
+        viewer.state.dev_key = str(uuid4())
+        viewer.state.owner = self.owner
+        self.dev = await stack.enter_async_context(httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=viewer), base_url="http://test",
+            headers={"X-Developer-Key": viewer.state.dev_key}))
         self.base = f"/api/studio/graphs/{self.graph}/chats"
         self.url = f"{self.base}/{self.chat}"
         self.client = await stack.enter_async_context(httpx.AsyncClient(

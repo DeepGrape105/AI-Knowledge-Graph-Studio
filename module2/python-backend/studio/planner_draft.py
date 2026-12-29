@@ -2,7 +2,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field, StringConstraints
 
-from .schemas import Content, Input
+from .schemas import Title, Content, Input
 
 MAX_ACTIONS = 8
 Timing = Literal["default", "redirect", "start_over", "after_current"]
@@ -13,6 +13,11 @@ ActionKind = Literal["QUESTION", "CREATE_TASK", "IMPROVE", "FOLLOW_UP", "DOCUMEN
 class NamedTask(Input):
     kind: Literal["named_task"]
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=400)]
+
+
+class TaskRef(Input):
+    kind: Literal["task_ref"]
+    ref: Annotated[str, StringConstraints(pattern=r"^T[1-9][0-9]{0,8}$")]
 
 
 class SelectedTask(Input):
@@ -27,7 +32,7 @@ class NoTarget(Input):
     kind: Literal["none"]
 
 
-TaskTarget = Annotated[NamedTask | SelectedTask | UnresolvedTarget | NoTarget, Field(discriminator="kind")]
+TaskTarget = Annotated[TaskRef | NamedTask | SelectedTask | UnresolvedTarget | NoTarget, Field(discriminator="kind")]
 
 
 class DraftDependency(Input):
@@ -35,7 +40,19 @@ class DraftDependency(Input):
     result: DependencyResult = "DISPATCHED"
 
 
+class Semantics(Input):
+    strategy: Literal["add", "expand", "define", "delete", "lookup", "explain", "general"] = "add"
+    nodes: list[Title] = Field(default_factory=list, max_length=12)
+    # One-based indexes into the server-provided conversation, not arbitrary IDs.
+    messages: list[int] = Field(default_factory=list, max_length=12)
+    previous_version: bool = False
+    research: Literal["auto", "required", "local"] = "auto"
+    persistent: list[Title] = Field(default_factory=list, max_length=6)
+    definition: Annotated[str, StringConstraints(max_length=1000)] | None = None
+
+
 class DraftAction(Input):
+    semantics: Semantics | None = None
     content: Content
     depends_on: list[DraftDependency] = Field(default_factory=list, max_length=MAX_ACTIONS - 1)
 

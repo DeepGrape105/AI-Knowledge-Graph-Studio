@@ -7,6 +7,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from .admission import QuotaTooSmall, acquire, registration
 from .db import execute, fingerprint, one, rows
+from . import debug_calls
 from .provider import BudgetExceeded, RunBudgetExceeded, StepModelCall, step_model_call
 from .repositories import event
 from .retry_policy import StepFailure
@@ -187,6 +188,7 @@ class StepExecutor:
                 raise AdmissionDeferred(deferred_state)
 
         meter = StepModelCall(register, durable_budget=self.durable_budget)
+        capture = debug_calls.scope.set((self.sessions, self.run.get("chat_id"), self.run.get("request_id"), self.run["id"], step["id"], number))
         token = step_model_call.set(meter)
         result = None
         failure = None
@@ -223,6 +225,7 @@ class StepExecutor:
                             step_id=step["id"], attempt_no=number, error_code=failure.code,
                             error_category=error_category(failure.code), exception_type=type(error).__name__)
         finally:
+            debug_calls.scope.reset(capture)
             step_model_call.reset(token)
         return await self.complete(step, number, meter, result, failure, deferred, project, dependency_due)
 

@@ -3,6 +3,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, StringConstraints
 
+from .schemas import RelationCategory
+
 Revision = Annotated[int, Field(ge=0, le=9223372036854775807)]
 Name = Annotated[str, StringConstraints(min_length=1, max_length=1000, pattern=r"\S")]
 Domain = Literal["knowledge", "annotation", "view"]
@@ -38,7 +40,7 @@ class RelationEdit(KnowledgeEdit):
     sourceConceptId: UUID
     targetConceptId: UUID
     label: str | None = None
-    category: Literal["OTHER", "IS_A", "PART_OF", "CAUSES", "RELATED_TO", "SUPPORTS", "CONTRADICTS"]
+    category: RelationCategory
 
 
 class PositionEdit(Contract):

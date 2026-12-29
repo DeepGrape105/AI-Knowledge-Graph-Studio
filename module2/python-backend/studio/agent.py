@@ -1,5 +1,6 @@
 import json
 import os
+from . import live_draft
 from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass, field
 from typing import Callable
@@ -283,7 +284,13 @@ class Agent:
         messages, schema, kind = self.generation_request(context, research, chunk, repair=repair)
         may_repair = not repair and not (self.protocol == "D" and self.tool_repaired)
         try:
-            raw = await self.provider.call(messages, schema=schema, validate=False)
+            stream = live_draft.enabled() and not repair
+            token = live_draft.preview.set(lambda data: live_draft.publish(self, data)) if stream else None
+            try:
+                raw = await self.provider.call(messages, schema=schema, validate=False)
+            finally:
+                if token is not None:
+                    live_draft.preview.reset(token)
         except OutputLimit:
             if not may_repair:
                 raise StepFailed("DRAFT_OUTPUT_LIMIT")
@@ -294,6 +301,9 @@ class Agent:
             if self.protocol == "D":
                 first = self.generation_messages(context, research, chunk) if repair else messages
                 view = json.loads(first[1]["content"])
+                if "expand_node" in context:
+                    # Duplicate detection uses the full inventory. It need not compete with the focus in the prompt.
+                    view["context"]["expand_node"] = context["expand_node"]
             checks = []
             result = generation.parse(raw, self.protocol, kind, chunk, repair, view=view, findings=checks)
             if checks:
