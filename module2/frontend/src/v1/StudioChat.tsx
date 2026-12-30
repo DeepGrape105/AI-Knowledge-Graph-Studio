@@ -3,7 +3,7 @@ import './topics.css';
 import type { Draft } from './DraftPreview';
 import { Answer, ChatActivity, highlight, type Activity } from './ChatActivity';
 import { RefreshCw, TriangleAlert, Sparkles, ArrowLeft, Plus, Paperclip, ArrowUp, X, History, ListChecks, Compass, Network, BookOpen, Check, Ellipsis, LocateFixed, Undo2 } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { getAuthToken } from '../auth';
 import { MaterialPicker, SourceComparison, type Material } from './StudioMaterials';
 import { studioApi as api, StudioError } from './studioApi';
@@ -15,7 +15,7 @@ import './studioChat.css';
 import { ChatGraph, type ChatGraphData } from './ChatGraph';
 
 type NodeReference = {id:string; kind:'formal'|'candidate'|'history'; task_id?:string; version:number; label:string};
-type Pending = {text:string; refs:NodeReference[]; messages:string[]; topic?:string; base?:number; versions:Record<string,string>};
+type Pending = {fallback?:boolean;text:string; refs:NodeReference[]; messages:string[]; topic?:string; base?:number; versions:Record<string,string>};
 function readPending(url:string):Pending|undefined {
   try {return JSON.parse(sessionStorage.getItem('clarify:'+url) ?? 'null') ?? undefined} catch {return undefined}
 }
@@ -72,7 +72,8 @@ interface Task {
   snapshot_hash: string | null;
   operations: StudioOperation[] | null;
 }
-interface ChatState { knowledge_revision: number; messages: ChatMessage[]; tasks: Task[]; cursor: string }
+interface Branch {task_id:string;revision:number;operations:StudioOperation[]}
+interface ChatState { network?:Branch[]; knowledge_revision: number; messages: ChatMessage[]; tasks: Task[]; cursor: string }
 type Mode = 'AUTO' | 'STEER' | 'RESTART' | 'DEFER';
 const intentLabel: Record<string, string> = {
   BRAINSTORM: '脑暴', DOCUMENT: '文档提取', RESTORE: '恢复', QUESTION: '问答', EXPLORE: '探索',
@@ -441,6 +442,7 @@ function Conversation({ nodeRef, clearNode, url, graphUrl, open, canApply, onApp
   const refresh = useRef<() => Promise<void>>(async () => {});
   const taskId = selection ?? [...(state?.messages ?? [])].reverse().find(m=>state?.tasks.some(t=>t.id===m.task_id && t.intent!=='RESTORE'))?.task_id ?? state?.tasks.find(t=>t.intent!=='RESTORE')?.id ?? '';
   const task = state?.tasks.find(item => item.id === taskId);
+  const startChoice = !!state && !refs.length && !quoted.length && !version && !shared.length && !attachment;
   useEffect(() => {
     if (follow.current && thread.current) thread.current.scrollTop = thread.current.scrollHeight;
   }, [task?.activity?.at(-1)?.id, task?.draft, submitting, task?.status]);
@@ -462,17 +464,23 @@ function Conversation({ nodeRef, clearNode, url, graphUrl, open, canApply, onApp
       onApplied();
     }
   }, [open, canApply, knowledgeRevision, latestRevision, onApplied]);
-  const preview = task?.status !== 'REVIEW' && task?.status !== 'FINALIZED' ? task?.operations : undefined;
-  useEffect(() => {
-    if (!preview) return;
-    onPreview(preview);
-    return () => onPreview([]);
-  }, [preview, onPreview]);
+  const siblings = useMemo(() => state && state.knowledge_revision >= latestRevision
+    ? (state.network ?? []).filter(branch=>branch.task_id!==taskId || task?.status!=='REVIEW').flatMap(branch=>branch.operations)
+    : [], [state?.network, state?.knowledge_revision, latestRevision, taskId, task?.status]);
+  const renderNetwork = useCallback((operations:StudioOperation[])=>{
+    onPreview([...operations,...siblings]);
+  },[onPreview,siblings]);
+  useEffect(()=>{
+    if(task?.status!=='REVIEW') renderNetwork(task?.status==='FINALIZED'?[]:task?.operations??[]);
+    return ()=>onPreview([]);
+  },[task?.status,task?.operations,renderNetwork,onPreview]);
+  useEffect(()=>()=>onPreview([]),[onPreview]);
 
   useEffect(() => {
     const controller = new AbortController();
     const signal = controller.signal;
     let cursor: string | null = null;
+    let networkRevision: string | undefined;
     let request = 0;
     refresh.current = async () => {
       const current = ++request;
@@ -506,6 +514,11 @@ function Conversation({ nodeRef, clearNode, url, graphUrl, open, canApply, onApp
               const { frames, remaining } = parseTaskFrames(buffer);
               buffer = remaining;
               for (const frame of frames) {
+                if (frame.event === 'network_revision') {
+                  if (networkRevision !== frame.data && frame.data !== '0') await refresh.current();
+                  networkRevision = frame.data;
+                  continue;
+                }
                 if (frame.event === 'knowledge_revision') {
                   const revision = Number(frame.data);
                   if (Number.isSafeInteger(revision)) setLiveRevision(previous => Math.max(previous, revision));
@@ -553,7 +566,7 @@ function Conversation({ nodeRef, clearNode, url, graphUrl, open, canApply, onApp
   }, [url, onApplied]);
 
   function chooseTopic(id:string) {
-    setSelection(id);setMode('AUTO');setPinned(!!id);setPicker(false);setVersion(undefined);
+    setSelection(id);setMode('AUTO');setPinned(false);setPicker(false);setVersion(undefined);
     setHistoryOpen(false);setError('');clearPending();setRefs([]);clearNode();
     composer.current?.focus();
   }
@@ -561,15 +574,22 @@ function Conversation({ nodeRef, clearNode, url, graphUrl, open, canApply, onApp
     setBusy(true);
     try{
       const detail = await api<{operations:StudioOperation[]}>(url+'/tasks/'+item.id+'/versions/'+n);
-      chooseTopic(item.id);
+      chooseTopic(item.id);setPinned(true);
       setVersion({task:item.id,number:n,operations:detail.operations});
     }catch(e){setError((e as Error).message)}finally{setBusy(false)}
   }
   useEffect(()=>{
     if(!nodeRef)return;
-    const op=task?.operations?.find(o=>o.id===nodeRef.id && o.kind==='CREATE_CONCEPT');
+    const owner=state?.tasks.find(t=>t.operations?.some(o=>o.id===nodeRef.id));
+    const op=owner?.operations?.find(o=>o.id===nodeRef.id && o.kind==='CREATE_CONCEPT');
     if(!busy && !attachment && !version){
-      if(op && task) pin({id:op.id,label:op.label,kind:'candidate',task_id:task.id,version:task.revision});
+      if(op && owner){
+        if(owner.id!==taskId){setSelection(owner.id);setRefs([]);setPinned(false);clearPending()}
+        pin({id:op.id,label:op.label,kind:'candidate',task_id:owner.id,version:owner.revision});
+      }
+      else if(state?.network?.some(b=>b.operations.some(o=>o.id===nodeRef.id && o.kind==='CREATE_CONCEPT'))){
+        setInput(old=>old?old+' '+nodeRef.label:nodeRef.label);setError('');
+      }
       else if(nodeRef.version!=null) pin({id:nodeRef.id,label:nodeRef.label,kind:'formal',version:nodeRef.version});
       else setError('只能引用当前图谱中的概念节点');
     }
@@ -581,10 +601,10 @@ function Conversation({ nodeRef, clearNode, url, graphUrl, open, canApply, onApp
     try{await api(url+'/tasks/'+task.id+'/stop?run_id='+task.run_id+'&revision='+task.revision,{body:{}});
       await refresh.current()}catch(e){setError((e as Error).message)}finally{setBusy(false)}
   }
-  const send = async (event: FormEvent, choice?:string,operation?:'delete'|'define'|'expand'|'explain',remove?:StudioOperation) => {
+  const send = async (event: FormEvent, choice?:string,operation?:'delete'|'define'|'expand'|'explain'|'brainstorm'|'answer'|'retry',remove?:StudioOperation) => {
     event.preventDefault();
     const selectedRefs:NodeReference[]=remove && task ? [{kind:'candidate',task_id:task.id,version:task.revision,id:remove.id,label:remove.label}]:refs;
-    const content = operation==='delete'?'移除候选「'+selectedRefs[0].label+'」':input.trim() || (operation==='expand'?'扩展引用节点':operation==='explain'?'解释引用节点':'');
+    const content = operation==='retry'?'重新执行上次失败的请求':operation==='delete'?'移除候选「'+selectedRefs[0].label+'」':input.trim() || (operation==='expand'?'扩展引用节点':operation==='explain'?'解释引用节点':'');
     if ((!content && !attachment) || busy || submittingLock.current) return;
     const target=choice??(task?.intent==='RESTORE'?'':taskId);
     const selected=state?.tasks.find(t=>t.id===target);
@@ -637,10 +657,16 @@ function Conversation({ nodeRef, clearNode, url, graphUrl, open, canApply, onApp
       clearPending();setRefs([]);setQuoted([]);if(result.task_id)setSelection(result.task_id);
       await refresh.current();
     } catch (reason) {
-      if(reason instanceof StudioError && reason.code==='INTENT_CLARIFICATION_REQUIRED'){
+      if(reason instanceof StudioError && ['PLANNER_PROTOCOL_ERROR','INTENT_ACTION_REQUIRED'].includes(reason.code??'') &&
+          !attachment && !refs.length && !quoted.length && !shared.length && !version){
+        const next:Pending={fallback:true,text:content,refs:[],messages:[],topic:target,versions:{}};
+        sessionStorage.setItem('clarify:'+url,JSON.stringify(next));setPending(next);
+        setClarifying(true);setPicker(true);retry.current=null;setError('');
+      }else if(reason instanceof StudioError && (reason.code==='INTENT_CLARIFICATION_REQUIRED' ||
+        (reason.code==='INTENT_ACTION_REQUIRED' && !state?.tasks.length && !refs.length && !shared.length && !attachment))){
         const next={text:content,refs,messages:quoted,topic:target,base,versions:Object.fromEntries((state?.tasks??[]).map(t=>[t.id,t.revision+'/'+t.status]))};
         sessionStorage.setItem('clarify:'+url,JSON.stringify(next));setPending(next);
-        setClarifying(true);setPicker(true);retry.current=null;setError(reason.message);
+        setClarifying(true);setPicker(true);retry.current=null;setError('请在原消息中补充要探索的概念或希望修改的内容。');
         await refresh.current();
       }else setError((reason as Error).message);
     } finally {
@@ -684,10 +710,8 @@ function Conversation({ nodeRef, clearNode, url, graphUrl, open, canApply, onApp
     {open && <main className="ai-center">
       <div className="ai-tools">
         <small role="status" data-connected={connection === '实时连接'}>{connection}</small>
-        <button type="button" disabled={busy} onClick={()=>setPicker(!picker)}><ListChecks size={15}/>切换话题</button>
-                <button type="button" onClick={() => setHistoryOpen(value => !value)}><History size={15}/>断言历史</button>
-        {task && !attachment && <button type="button" disabled={busy}
-          onClick={() => chooseTopic('')}><Plus size={14}/>新话题</button>}
+        <small><Network size={14}/> 全图联动 · 输入已有概念即可扩展</small>
+        <button type="button" onClick={() => setHistoryOpen(value => !value)}><History size={15}/>断言历史</button>
       </div>
       <div className="ai-scroll" ref={thread} onScroll={({currentTarget: el})=>{
         follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
@@ -726,6 +750,8 @@ function Conversation({ nodeRef, clearNode, url, graphUrl, open, canApply, onApp
           return n ? <span key={kind}>{reviewCategories[kind]} {n}</span> : null;
         })}
       </p>}
+      {task.status === 'REVIEW' && task.activity?.at(-1)?.notice &&
+        <p role="note" className="ai-partial-notice">{task.activity.at(-1)?.notice}</p>}
       {task.status === 'REVIEW' && <>
         <p>{stale ? '正式图谱已更新，请在审核面板重新生成候选。' : '仅批准的内容会在应用后写入图谱。'}</p>
         <button className={reviewing ? 'ai-review-link mobile-only' : 'ai-review-link'} onClick={() => {
@@ -741,6 +767,9 @@ function Conversation({ nodeRef, clearNode, url, graphUrl, open, canApply, onApp
       </section>}
       {task?.status === 'FINALIZED' && task.intent !== 'RESTORE' && task.change_set_id
         && <button disabled={busy} onClick={() => void restore()}>生成撤回候选</button>}
+      {task?.status === 'FAILED' && !task.stopped && task.intent === 'BRAINSTORM' &&
+        <button type="button" className="kn-primary" disabled={busy || !!attachment || !!shared.length || !!refs.length || !!quoted.length || !!version || !!pending || (!!input.trim() && input.trim()!==task.topic)}
+          onClick={e=>void send(e,task.id,'retry')}>重试上次请求</button>}
       {task?.status === 'FAILED' && task.intent === 'DOCUMENT'
         && <button disabled={busy} onClick={() => void retryChunks()}>重试未完成分块</button>}
       </div></div>
@@ -748,8 +777,7 @@ function Conversation({ nodeRef, clearNode, url, graphUrl, open, canApply, onApp
         {!attachment && <div className="topic-area">
           <div className="topic-bar">
           <button type="button" disabled={busy} aria-expanded={picker} onClick={()=>setPicker(!picker)}>
-            <Compass size={14}/><span>{task && task.intent!=='RESTORE' ? (pinned?'引用 · ':'当前 · ')+topic(task):selection===''?'新话题':'自动识别话题'}</span></button>
-          {task && task.intent!=='RESTORE' && !pinned && <button type="button" disabled={busy} onClick={()=>chooseTopic(task.id)}>{task.status==='FINALIZED'?'续接话题':'继续完善'}</button>}
+            <Compass size={14}/><span>自动关联图谱</span></button>
           {pinned && <button type="button" disabled={busy} onClick={()=>{setPinned(false);setVersion(undefined);setRefs([]);clearPending()}}>取消引用</button>}
           {refs.map(r=><button type="button" key={r.id} onClick={()=>setRefs(old=>old.filter(v=>v.id!==r.id))}><span>节点 · {r.label} · {r.kind==='formal'?'正式':'第 '+r.version+' 版'}</span><X size={13}/></button>)}
           {quoted.map(id=><button type="button" key={id} onClick={()=>quote(id)}><span>引用 · {state?.messages.find(m=>m.id===id)?.content.slice(0,18)}</span><X size={13}/></button>)}
@@ -763,13 +791,19 @@ function Conversation({ nodeRef, clearNode, url, graphUrl, open, canApply, onApp
           </>}
           {task?.status==='WORKING' && <button type="button" disabled={busy} onClick={()=>void stop()}>停止运行</button>}
           </div>
-          {picker && <div className="topic-options">
-            <b>{clarifying?'这条消息发到哪个话题？点选后直接发送':'选择要引用的话题'}</b>
-            {[...(state?.tasks??[]).filter(t=>t.intent!=='RESTORE')].map(t=>
-              <button type="button" disabled={busy} key={t.id} onClick={e=>clarifying?void send(e,t.id):chooseTopic(t.id)}>
-              <span>{topic(t)}</span><small>第 {t.revision} 版 · {taskStatus[t.status]}</small></button>)}
-            <button type="button" disabled={busy} onClick={e=>clarifying?void send(e,''):chooseTopic('')}><Plus size={13}/>作为新话题</button>
-          </div>}
+          {pending?.fallback ? <div className="topic-options node-actions">
+            <b>还没提交这条消息。请选择操作，或修改后重发。</b>
+            <div>
+              <button type="button" disabled={busy} onClick={e=>void send(e,'','answer')}>只回答问题</button>
+              <button type="button" disabled={busy} onClick={e=>void send(e,'','brainstorm')}>按新主题生成候选</button>
+              <button type="button" disabled={busy} onClick={()=>{clearPending();setPicker(false)}}>取消</button>
+            </div>
+          </div> : picker && startChoice ?
+            <div className="topic-options">
+              <b>{input.trim() ? "这次想怎么处理？" : "输入内容后可选择发送方式"}</b>
+              <button type="button" disabled={busy||!input.trim()} onClick={e=>void send(e,'','brainstorm')}>按主题生成候选</button>
+              <button type="button" disabled={busy||!input.trim()} onClick={e=>void send(e,'','answer')}>只回答问题</button>
+            </div> : null}
           {task && task.status!=='FINALIZED' && !!task.versions?.length && <details className="topic-past"><summary>历史候选 · {task.versions.length} 版</summary>
             {task.versions.map(n=><button key={n} type="button" disabled={busy} onClick={()=>void viewVersion(task,n)}>第 {n} 版</button>)}</details>}
           {version && version.task===taskId && <div className="topic-version"><b>基于第 {version.number} 版继续 · 将生成新版供审核</b>
@@ -786,8 +820,8 @@ function Conversation({ nodeRef, clearNode, url, graphUrl, open, canApply, onApp
             event.preventDefault();
             if (state) event.currentTarget.form?.requestSubmit();
           }
-        }} placeholder={task ? '追问候选，或直接说「再深入一点」' : '输入问题或脑暴主题'}
-          disabled={busy} maxLength={16000} value={input} onChange={event => {setInput(event.target.value);if(clarifying){clearPending();setPicker(false)}}} />
+        }} placeholder='输入概念继续扩展，或直接提问'
+          disabled={busy} maxLength={16000} value={input} onChange={event => {setInput(event.target.value);if(clarifying){clearPending();setPicker(false);setError('')}}} />
         {state && !taskId && !attachment && <MaterialPicker url={graphUrl} selected={shared}
           change={items => { setSelection(''); setShared(items); }} busy={busy} />}
         <div className="ai-send">
@@ -812,7 +846,7 @@ function Conversation({ nodeRef, clearNode, url, graphUrl, open, canApply, onApp
       onStale={() => setInvalidated(task.change_set_id)} refresh={() => refresh.current()}
       showSources={open && collapsedReview !== task.id && !historyOpen && connection !== '会话连接不可用'}
       canApply={canApply} onApplied={() => { void refresh.current().catch(() => {}); onApplied(); }}
-      onPreview={onPreview} onLocate={() => { setMobileReview(''); onLocate(); }} /></div>}
+      onPreview={renderNetwork} onLocate={() => { setMobileReview(''); onLocate(); }} /></div>}
     {historyOpen && open && <StudioAssertionHistory graphUrl={graphUrl} chatUrl={url} onClose={() => setHistoryOpen(false)}
       onCreated={id => {
         setSelection(id);

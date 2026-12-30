@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 from .db import Problem, execute, fingerprint, one
-from .retry_policy import DOCUMENT_RETRY
+from .retry_policy import DOCUMENT_RETRY, rate_limit_hint
 from .runtime_telemetry import runtime_log
 
 planning_scope = ContextVar("planning_scope", default=None)
@@ -167,7 +167,7 @@ async def finish(permit, response):
         if not released:
             return False
         if response.status_code == 429:
-            delay = DOCUMENT_RETRY.retry_after_seconds(response.headers.get("Retry-After"),released["released_at"])
+            delay = DOCUMENT_RETRY.retry_after_seconds(response.headers.get("Retry-After") or rate_limit_hint(response) or "5",released["released_at"])
             await execute(db, """UPDATE studio_provider_scope SET cooldown_until=greatest(cooldown_until,:due)
                 WHERE scope=:scope""",scope=permit.scope,due=released["released_at"]+timedelta(seconds=max(1,delay)))
         return True

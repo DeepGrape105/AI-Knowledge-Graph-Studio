@@ -15,3 +15,9 @@
 .studio-chat .topic-warning { padding:6px 10px; border-radius:8px; background:#fff5d8; color:#72450d }
 .topic-bar button {overflow-wrap:anywhere}
 .kn-assistant>button[aria-pressed=true]{color:#146857;background:#edf7f3}
+
+.topic-options.node-actions { max-height: 200px }
+.node-actions > div { display:flex; flex-wrap:wrap; align-items:center; gap:6px }
+.node-actions small { color:#526c67; margin-right:auto }
+.topic-options.node-actions button { display:inline-flex; width:auto; margin:4px 4px 0 0; padding:6px 10px }
+.topic-options.node-actions div button:first-of-type { background:#087969; color:white }

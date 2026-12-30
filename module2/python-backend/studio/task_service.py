@@ -8,7 +8,7 @@ from .step_executor import abandon_attempts
 
 
 async def schedule(db, chat_id, message_id, base_revision, decision: TaskDecision, *, action_id,
-                   attachment_message_id=None):
+                   attachment_message_id=None, original_message=None):
     task_id = decision.task_id or uuid4()
     run_id = uuid4()
     number, mode, active_id = decision.revision, decision.mode, decision.active_run_id
@@ -20,7 +20,7 @@ async def schedule(db, chat_id, message_id, base_revision, decision: TaskDecisio
     await execute(db, """INSERT INTO studio_task_revision(task_id,number,message_id,instructions,
         base_knowledge_revision,mode,attachment_message_id,dependency_results)
         VALUES (:id,:n,:message,:instructions,:base,:mode,:attachment,:results)""",
-                  id=task_id, n=number, message=message_id, instructions=decision.instructions,
+                  id=task_id, n=number, message=original_message or message_id, instructions=decision.instructions,
                   base=base_revision, mode=mode, attachment=attachment_message_id, results=decision.dependency_results,
                   json_fields=("instructions", "results"))
     if mode == "DEFER":
@@ -49,7 +49,7 @@ async def schedule(db, chat_id, message_id, base_revision, decision: TaskDecisio
                 await event(db, chat_id, "run_finished", task_id=str(task_id), run_id=str(active_id),
                             revision=active["revision"], generation=active["generation"], status="SUPERSEDED",
                             error_code="SUPERSEDED", message_id=str(message_id), action_id=action_id)
-            await queue(db, task_id, run_id, number)
+            await queue(db, task_id, run_id, number, request_message_id=message_id if original_message else None)
 
     reference = {"task_id": str(task_id), "run_id": str(run_id), "revision": number, "mode": mode}
     if decision.parent_task_id:

@@ -63,6 +63,7 @@ async def claim(sessions, owner):
         )
         SELECT r.*,t.chat_id,t.intent,t.parent_task_id,
                original.response->'context' AS edit,
+               (r.request_message_id IS NOT NULL AND v.message_id=first_rev.message_id) AS retry_initial,
                CASE WHEN original.intent <> 'COMPOSITE' THEN original.content END AS original_request,
                CASE WHEN initial.intent <> 'COMPOSITE' THEN initial.content END AS original_goal,
                v.instructions,v.dependency_results,v.base_knowledge_revision,
@@ -188,7 +189,7 @@ async def prepare_run(sessions, run):
     return prior, chunks, parent
 
 
-async def finish(sessions, run, operations=None, error_code=None, *, observations=(), document_reads=None, outcome=None):
+async def finish(sessions, run, operations=None, error_code=None, *, observations=(), document_reads=None, outcome=None, isolated=0):
     started = time.perf_counter()
     async with sessions.begin() as db:
         current = await guard(db, run)
@@ -259,10 +260,10 @@ async def finish(sessions, run, operations=None, error_code=None, *, observation
                       id=candidate_id, task=task_id, n=run["revision"], run=run["id"], base=base,
                       ops=operations, hash=snapshot_hash, json_fields=("ops",))
         await execute(db, "UPDATE studio_agent_task SET status='REVIEW' WHERE id=:id", id=task_id)
-        if os.getenv("STUDIO_STREAM_DRAFTS") == "1":
+        if isolated or os.getenv("STUDIO_STREAM_DRAFTS") == "1":
             counts = {name:sum(op["kind"].endswith(name) for op in operations)
                       for name in ("CONCEPT","RELATION","ASSERTION")}
-            await event(db, chat_id, "progress", stage="summary", **reference(run), counts=counts)
+            await event(db, chat_id, "progress", stage="summary", **reference(run), counts=counts, isolated=isolated)
         preview = {"operations": operations} if len(json.dumps(operations).encode()) < 300_000 else {}
         await event(db, chat_id, "candidate", **reference(run), change_set_id=str(candidate_id),
                     snapshot_hash=snapshot_hash, snapshot_version=2, base_knowledge_revision=base,
@@ -347,7 +348,9 @@ async def produce(sessions, run, *, checkpoint_poc=None):
         runtime_log(logger, logging.WARNING, "run_exception", **reference(run), error_code=error_code,
                     error_category=error_category(error_code), exception_type=type(error).__name__, http_status=status)
     if operations or (not error_code and result.get("outcome")):
-        await finish(sessions, run, operations, outcome=result.get("outcome"), observations=[UUID(id_) for id_ in result["observation_ids"]],
+        await finish(sessions, run, operations, outcome=result.get("outcome"),
+                     isolated=sum(len(value.get("_quarantined", [])) for value, _ in result.get("parts", [])),
+                     observations=[UUID(id_) for id_ in result["observation_ids"]],
                      document_reads=result["document_reads"])
     else:
         await finish(sessions, run, error_code=error_code)

@@ -155,3 +155,12 @@
   font-size: 13px;
   margin: 8px 0;
 }
+
+.ai-partial-notice {
+  padding: 10px 14px;
+  border-inline-start: 3px solid #cb891d;
+  border-radius: 6px;
+  background: #fff8e8;
+  color: #754711;
+  line-height: 1.65;
+}

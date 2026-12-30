@@ -83,12 +83,14 @@ def test_free_predicates_and_cycles():
 
 
 @scenario
-async def test_unsupported_second_fix_never_publishes(f):
+async def test_unsupported_second_fix_only_keeps_concepts(f):
     await f.submit("脑暴：分类",routing="auto")
     with Script(READY,reply(**draft()),reply(relations=draft()["relations"])) as calls:
         assert await run_once(f.sessions,f.worker)
     item=(await f.state())["tasks"][0]
-    assert len(calls.bodies)==3 and item["status"]=="FAILED" and not item.get("operations")
+    assert len(calls.bodies)==3 and item["status"]=="REVIEW"
+    assert "2 条关系" in item["activity"][-1]["notice"]
+    assert [op["kind"] for op in item["operations"]] == ["CREATE_CONCEPT"] * 3
 
 def test_cross_domain_direction_and_public_preview():
     from studio.live_draft import project
@@ -104,3 +106,93 @@ def test_cross_domain_direction_and_public_preview():
     raw["concepts"][1]["definition"]="乐器的组成部分。"
     with pytest.raises(quality.RelationError):
         generation.parse(json.dumps(raw),"D","ideas")
+
+
+@scenario
+async def test_recorded_partial(f):
+    import os
+    from pathlib import Path
+    run = "replay-relations"
+    path = Path(__file__).resolve().parents[3] / "evaluation/private" / run / "calls.json"
+    if not path.exists():
+        pytest.skip("Private trace unavailable")
+    calls = json.loads(path.read_text(encoding="utf-8-sig"))
+    successful = {c["step"]:c["output"]["choices"][0]["message"] for c in calls if c["status"] == 200}
+    import httpx
+    from studio.retry_policy import DOCUMENT_RETRY
+    limited = [c for c in calls if c["status"] == 429]
+    assert len(limited) == 7
+    for call in limited:
+        response = httpx.Response(429, json=call["output"], request=httpx.Request("POST","https://fixture.invalid"))
+        with pytest.raises(httpx.HTTPStatusError) as error:
+            response.raise_for_status()
+        assert DOCUMENT_RETRY.classify(error.value).retry_after == "61"
+    stages = ["planner","generate/model","generate/repair"]
+    original = json.loads(successful["generate/model"]["content"])
+    with Script(*(successful[k] for k in stages)) as script:
+        script.patch.setenv("STUDIO_STREAM_DRAFTS","1")
+        result = await f.submit("人工智能",routing="auto")
+        assert result["context"]["normalization"] == "new_subject"
+        assert await run_once(f.sessions,f.worker)
+    assert len(script.bodies) == 3
+    repair = json.loads(script.bodies[-1]["messages"][1]["content"])
+    assert len(repair["errors"]) == 4 and all(len(e) >= 2 for e in repair["errors"])
+    state = await f.state()
+    task = state["tasks"][0]
+    assert task["status"] == "REVIEW" and state["knowledge_revision"] == 0
+    assert "4 条关系" in task["activity"][-1]["notice"]
+    ops = task["operations"]
+    assert len(ops) == 3 and all(o["kind"] == "CREATE_CONCEPT" for o in ops)
+    assert {o["label"]:o["definition"] for o in ops} == {c["label"]:c["definition"] for c in original["concepts"]}
+    u, b = f.finalize(task)
+    assert (await f.client.post(u,json=b)).status_code == 200
+    async with f.sessions() as db:
+        assert not await rows(db,"SELECT id FROM v1_relation WHERE graph_id=:g",g=f.graph)
+    if report := os.getenv("STUDIO_CONVERSATION_REPORT"):
+        out = Path(report)
+        out.mkdir(parents=True, exist_ok=True)
+        (out/"relation_replay.json").write_text(json.dumps(dict(run=run, recorded=[(c["step"],c["status"]) for c in calls],
+            replayed=stages, errors=repair["errors"], notice=task["activity"][-1]["notice"], operations=ops,
+            formal_relations_after_test_review=0), ensure_ascii=False, indent=2))
+
+
+@scenario
+async def test_mixed_correction_preserves_safe_edges(f):
+    await f.submit("脑暴：乐器",routing="auto")
+    proposal = dict(concepts=[dict(label=x) for x in ["吉他","乐器","弦","琴身"]],relations=[
+        dict(source="吉他",target="乐器",label="IS_A",category="IS_A"),
+        dict(source="吉他",target="弦",label="HAS_PART",category="HAS_PART"),
+        dict(source="吉他",target="琴身",label="包含",category="HAS_PART")])
+    fixed = [dict(proposal["relations"][0],label="是一种"),dict(proposal["relations"][1],target="琴身")]
+    with Script(READY, reply(**proposal), reply(relations=fixed)):
+        assert await run_once(f.sessions,f.worker)
+    task = (await f.state())["tasks"][0]
+    assert "1 条关系" in task["activity"][-1]["notice"]
+    assert [o["label"] for o in task["operations"] if o["kind"]=="CREATE_RELATION"] == ["是一种","包含"]
+
+
+@pytest.mark.parametrize("scope", [
+    dict(kind="edge"), dict(source="chunk"), dict(source="shared"), dict(source="graph"),
+    dict(counts={"relations": 2}), dict(action="UPDATE"), dict(copy_edges=True)])
+def test_isolation_does_not_relax_explicit_contract(scope):
+    raw = json.dumps(draft())
+    with pytest.raises(quality.RelationError) as exc:
+        generation.parse(raw, "D", "ideas")
+    repair = generation.correction(raw, exc.value, "D", "ideas")
+    contract = dict(kind="open", action="CREATE", source="proposal", counts={}) | scope
+    with pytest.raises(ValueError, match="endpoint pair"):
+        changed = draft()["relations"]
+        changed[0]["target"] = "other"
+        generation.parse_candidate(json.dumps(dict(relations=changed)), "D", "ideas", None, repair,
+                                   view={"context":{"scope":contract}}, findings=[])
+
+
+def test_transitive_reverse_is_not_inferred_from_proposed_edges():
+    concepts = [dict(label="Instrument"), dict(label="Horn", definition="A type of Instrument."),
+                dict(label="Flugelhorn", definition="A type of Horn.")]
+    edge = dict(source="Instrument",target="Flugelhorn",label="is a type of",category="IS_A")
+    with pytest.raises(quality.RelationError):
+        quality.check_model(dict(concepts=concepts,relations=[edge]))
+    quality.check_model(dict(concepts=concepts,relations=[dict(edge, source="Flugelhorn",target="Instrument")]))
+    concepts[1]["definition"] = "Not a type of Instrument."
+    quality.check_model(dict(concepts=concepts,relations=[edge]))

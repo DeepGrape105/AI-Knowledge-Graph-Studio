@@ -5,7 +5,7 @@ import { nodeTypes, edgeTypes } from '../flowConstants';
 import { RichTextEditor } from '../components/RichTextEditor';
 import { Brand, StudioArt } from '../components/StudioArt';
 import { Plus, PanelLeft, SlidersHorizontal, History, Maximize, Undo2, Redo2, Ellipsis,
-  RefreshCw, LogOut, Workflow, FolderOpen, MousePointer2 } from 'lucide-react';
+  RefreshCw, LogOut, Workflow, FolderOpen, MousePointer2, Pencil, Trash2 } from 'lucide-react';
 import { getApiErrorMessage, graphV1Api, isApiConflict, isApiResultUnknown, pythonGraphService } from '../services/api';
 import { privateStorageKey } from '../utils/privateStorage';
 import { leftToRightLayout, projectGraph, type GraphProjection } from './projectGraph';
@@ -56,6 +56,19 @@ export function GraphWorkspace({ user, onLogout }: { user?: string; onLogout?: (
   const [studioHistory, setStudioHistory] = useState<{ graphId: string; target: StudioRestoreTarget } | null>(null);
   const historyTarget = studioHistory?.graphId === graphId ? studioHistory?.target : undefined;
   const [changingGraph, setChangingGraph] = useState(false);
+  const [graphAction, setGraphAction] = useState<{ graph: DomainGraph; recycle: boolean } | null>(null);
+  const [graphTitle, setGraphTitle] = useState('');
+  const [actionError, setActionError] = useState('');
+  const submittingGraph = useRef(false);
+  const graphDialog = useRef<HTMLDialogElement>(null);
+  const renameInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (graphAction) {
+      graphDialog.current?.showModal();
+      renameInput.current?.focus();
+      renameInput.current?.select();
+    }
+  }, [graphAction]);
   const graphEditRequest = useRef<{ key: string; id: string } | null>(null);
   const [studioPreview, setStudioPreview] = useState<{ graphId: string; operations: StudioOperation[] } | null>(null);
   const previewStudio = useCallback((id: string, operations: StudioOperation[]) => {
@@ -678,28 +691,54 @@ export function GraphWorkspace({ user, onLogout }: { user?: string; onLogout?: (
       setSelectedConceptId(concept.id); setSelectedRelationId(null);
     }
   };
-  const changeGraph = async (recycle: boolean) => {
-    if (!graphId || !snapshot || changingGraph || dirtyProperties || edit.pending.length || !edit.writer) return;
-    const startedGraph = graphId;
-    const currentTitle = snapshot.graph.title;
-    const title = recycle ? null : window.prompt('图谱名称', currentTitle)?.trim();
-    if (recycle ? !window.confirm(`将「${currentTitle}」移入回收站？`) : !title || title === currentTitle) return;
-    const key = JSON.stringify({ graphId, title, currentTitle });
+  const openGraphAction = (graph: DomainGraph, recycle: boolean) => {
+    if (changingGraph) return;
+    setGraphAction({ graph, recycle });
+    setGraphTitle(graph.title);
+    setActionError('');
+  };
+  const activeAction = graphAction?.graph.id === graphId;
+  const graphBlocked = activeAction && (
+    dirtyProperties ? '请先保存或取消属性修改。' :
+    edit.status === 'readonly' ? '当前图谱在其他标签页编辑，请前往该标签页操作。' :
+    !snapshot || snapshot.graph.id !== graphId || !edit.writer || edit.status !== 'saved' || edit.pending.length
+      ? '请等待图谱保存完成后再操作。' : '');
+  const changeGraph = async () => {
+    if (!graphAction || graphBlocked || changingGraph || submittingGraph.current) return;
+    const { graph, recycle } = graphAction;
+    const title = recycle ? null : graphTitle.trim();
+    if (!recycle && (!title || title === graph.title)) return;
+    const key = JSON.stringify([graph.id, title, graph.title]);
     if (graphEditRequest.current?.key !== key) graphEditRequest.current = { key, id: crypto.randomUUID() };
+    submittingGraph.current = true;
     setChangingGraph(true);
+    setActionError('');
     setError(null);
     try {
-      if (title) await graphV1Api.rename(startedGraph, title, currentTitle, graphEditRequest.current.id);
-      else await graphV1Api.recycle(startedGraph, graphEditRequest.current.id);
-      graphEditRequest.current = null;
-      if (graphIdRef.current === startedGraph) {
-        if (recycle) navigateGraph(null);
-        else setReloadKey(value => value + 1);
+      if (title) {
+        const updated = await graphV1Api.rename(graph.id, title, graph.title, graphEditRequest.current.id);
+        setGraphs(items => items.map(item => item.id === graph.id ? updated : item));
+        if (graphIdRef.current === graph.id) setReloadKey(value => value + 1);
+        setNotice('图谱已重命名。');
+      } else {
+        await graphV1Api.recycle(graph.id, graphEditRequest.current.id);
+        const others = graphs.filter(item => item.id !== graph.id);
+        setGraphs(others);
+        if (graphIdRef.current === graph.id) {
+          navigateGraph(others[0]?.id ?? null);
+          if (!others.length) setDrawer('graphs');
+        }
+        setNotice('图谱已移入回收站。');
       }
-      await refreshList();
+      graphEditRequest.current = null;
+      setGraphAction(null);
     } catch (reason) {
-      setError(getApiErrorMessage(reason));
-    } finally { setChangingGraph(false); }
+      setActionError(getApiErrorMessage(reason));
+      if (isApiConflict(reason)) refreshList().catch(() => {});
+    } finally {
+      submittingGraph.current = false;
+      setChangingGraph(false);
+    }
   };
   const saveConcept = () => {
     if (!selectedConcept || !conceptLabel.trim()) return;
@@ -1156,11 +1195,24 @@ export function GraphWorkspace({ user, onLogout }: { user?: string; onLogout?: (
     const canvasEdgeIds = new Set(canvasEdges.map(edge => edge.id));
     const previewOrigin = canvasNodes.reduce((max, node) =>
       Math.max(max, node.position.x + Math.min(204, Math.max(80, node.data.label.length * 14 + 36)) + 74), 0);
-    const candidates = previewOperations.filter(op =>
+    // Share visual endpoints only. Review operations and their immutable IDs stay separate.
+    const key = (label:string)=>label.normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase();
+    const endpoints = new Map(canvasNodes.filter(n=>!n.data.assertion).map(n=>[key(n.data.label),n.id]));
+    const aliases = new Map<string,string>();
+    for (const op of previewOperations) {
+      if(op.kind!=='CREATE_CONCEPT') continue;
+      const existing=endpoints.get(key(op.label));
+      if(existing && existing!==op.id) aliases.set(op.id,existing);
+      else endpoints.set(key(op.label),op.id);
+    }
+    const candidates = previewOperations.filter(op => !aliases.has(op.id) &&
       !canvasNodeIds.has(op.id) && (op.kind === 'CREATE_CONCEPT' || op.kind.endsWith('_ASSERTION')
         || op.kind === 'RESTORE_CONCEPT' && !canvasNodeIds.has(op.entity_id ?? '')));
     const boundEntities = new Map(previewOperations.flatMap(op => op.kind.startsWith('BIND') && op.entity_id
       ? [[op.id, op.entity_id] as const] : []));
+    for(const [id,target] of aliases) boundEntities.set(id,target);
+    const visible = new Set([...canvasNodeIds,...candidates.map(o=>o.id)]);
+    const drawn = new Set<string>();
     const studioEdges: Edge[] = previewOperations.flatMap(op =>
       (op.kind === 'CREATE_RELATION' || op.kind === 'RESTORE_RELATION') && !canvasEdgeIds.has(op.id)
       && !canvasEdgeIds.has(op.entity_id ?? '') && op.source && op.target ? [{
@@ -1170,7 +1222,12 @@ export function GraphWorkspace({ user, onLogout }: { user?: string; onLogout?: (
         markerEnd: { type: MarkerType.ArrowClosed, color: '#398b80' },
         sourceHandle: 'right', targetHandle: 'left', data: { studioCandidate: true },
         style: { stroke: '#398b80', strokeDasharray: '5 4' },
-      }] : []);
+      }] : []).filter(edge=>{
+        const signature=JSON.stringify([edge.source,edge.target,edge.label]);
+        if(!visible.has(edge.source)||!visible.has(edge.target)||edge.source===edge.target||drawn.has(signature)) return false;
+        drawn.add(signature);
+        return true;
+      });
     for (const operation of previewOperations) {
       for (const participant of operation.participants ?? []) {
         const target = participant.concept_operation
@@ -1211,9 +1268,31 @@ export function GraphWorkspace({ user, onLogout }: { user?: string; onLogout?: (
   return <div className="v1-workspace" data-drawer={drawer} onKeyDown={event => {
     if (event.key === 'Escape') setDrawer(null);
   }}>
+    {graphAction && <dialog ref={graphDialog} className="kn-graph-dialog" aria-labelledby="graph-action-title"
+      onCancel={event => { event.preventDefault(); if (!submittingGraph.current) setGraphAction(null); }}
+      onKeyDown={event => event.stopPropagation()}>
+      <form onSubmit={event => { event.preventDefault(); void changeGraph(); }}>
+        <h2 id="graph-action-title">{graphAction.recycle ? '删除图谱？' : '重命名图谱'}</h2>
+        {graphAction.recycle ? <p>「<strong>{graphAction.graph.title}</strong>」将移入回收站。图谱和关联的 AI 会话将从工作台中移除。</p>
+          : <label htmlFor="graph-new-title">图谱名称
+              <input id="graph-new-title" ref={renameInput} maxLength={1000} value={graphTitle}
+                disabled={changingGraph} onChange={e => { setGraphTitle(e.target.value); setActionError(''); }} />
+            </label>}
+        {(graphBlocked || actionError) && <p role="alert">{graphBlocked || actionError}</p>}
+        <div>
+          <button type="button" disabled={changingGraph} onClick={() => setGraphAction(null)}>取消</button>
+          <button type="submit" className={graphAction.recycle ? 'kn-primary kn-delete-confirm' : 'kn-primary'}
+            disabled={changingGraph || !!graphBlocked || (!graphAction.recycle && (!graphTitle.trim() || graphTitle.trim() === graphAction.graph.title))}>
+            {changingGraph ? '正在处理…' : graphAction.recycle ? '确认删除' : '保存名称'}
+          </button>
+        </div>
+      </form>
+    </dialog>}
     <header className="kn-header">
       <button className="kn-mobile" aria-label="我的图谱" onClick={() => setDrawer('graphs')}><PanelLeft size={18}/></button>
       <strong className="v1-toolbar-title">{snapshot?.graph.title ?? '知识图谱工作台'}</strong>
+      {snapshot && pythonGraphService && <button type="button" aria-label="修改当前图谱名称" title="重命名图谱"
+        onClick={() => openGraphAction(snapshot.graph, false)}><Pencil size={15}/></button>}
       {snapshot && <>
       <span className="v1-version">知识 {edit.confirmed?.graph.knowledgeRevision ?? '—'} · 笔记 {edit.confirmed?.graph.annotationRevision ?? '—'} · 视图 {edit.confirmed?.graph.viewRevision ?? '—'}</span>
       <span className={`v1-save-status v1-save-status--${edit.status}`} role="status">
@@ -1256,10 +1335,10 @@ export function GraphWorkspace({ user, onLogout }: { user?: string; onLogout?: (
           setReloadKey(value => value + 1);
       }} disabled={!graphId}>重新读取</button>
       {pythonGraphService && <>
-        <button type="button" onClick={() => void changeGraph(false)}
+        <button type="button" onClick={() => snapshot && openGraphAction(snapshot.graph, false)}
           disabled={!snapshot || !edit.writer || edit.status !== 'saved' || dirtyProperties || changingGraph}>重命名图谱</button>
-        <button type="button" className="kn-danger" onClick={() => void changeGraph(true)}
-          disabled={!snapshot || !edit.writer || edit.status !== 'saved' || dirtyProperties || changingGraph}>移入回收站</button>
+        <button type="button" className="kn-danger" onClick={() => snapshot && openGraphAction(snapshot.graph, true)}
+          disabled={!snapshot || !edit.writer || edit.status !== 'saved' || dirtyProperties || changingGraph}>删除图谱</button>
       </>}
       </div>
       </>}
@@ -1287,8 +1366,14 @@ export function GraphWorkspace({ user, onLogout }: { user?: string; onLogout?: (
           <button type="button" className={graph.id === graphId ? 'active' : ''}
             onClick={() => { navigateGraph(graph.id); setDrawer(null); }}>
             <Workflow size={16}/>
-            <span>{graph.title}</span><small>{graph.boxState === 'DRAFT' ? '草稿' : '脑暴'}</small>
+            <span title={graph.title}>{graph.title}</span>
           </button>
+          {pythonGraphService && <>
+            <button type="button" className="kn-graph-tool" title="重命名图谱" aria-label={`重命名图谱 ${graph.title}`}
+              onClick={() => openGraphAction(graph, false)}><Pencil size={15}/></button>
+            <button type="button" className="kn-graph-tool kn-graph-delete" title="删除图谱" aria-label={`删除图谱 ${graph.title}`}
+              onClick={() => openGraphAction(graph, true)}><Trash2 size={15}/></button>
+          </>}
         </li>)}
       </ul>
       {user && <footer><b>{user.slice(0,1).toUpperCase()}</b><span>{user}</span>

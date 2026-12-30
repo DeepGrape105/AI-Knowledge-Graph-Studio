@@ -8,7 +8,7 @@ from .schemas import RelationCategory
 CODES = {name.replace("_","").casefold() for name in get_args(RelationCategory)}
 INVERSE = {"HAS_SUBTYPE":"IS_A", "HAS_PART":"PART_OF"}
 HIERARCHY = {"IS_A","HAS_SUBTYPE","PART_OF","HAS_PART"}
-SUBTYPE = re.compile(r"^(?:是(?:一[种类个])?|属于|为|is a|is an|subtype of|是一种类型的)$", re.I)
+SUBTYPE = re.compile(r"^(?:是(?:一[种类个])?|属于|为|is a|is an|is a (?:sub)?type of|subtype of|是一种类型的)$", re.I)
 STRUCTURE = re.compile(r"^(?:由.*|具有|拥有|包含|包括|构成|组成|分为|配有|含有|依赖|使用|has|contains|uses|consists of)$", re.I)
 PROCESS = re.compile(r"储存|存储|保存|运输|输送|转移|接收|承载|容纳|释放|供电|转换|生成|产生|stores?|stored in|transport|produces?|transforms?", re.I)
 CAUSE = re.compile(r"^(?:引发|导致|造成|触发|引起|causes?|triggers?|leads? to)$",re.I)
@@ -102,26 +102,47 @@ class RelationError(ValueError):
         super().__init__("Invalid directed relation")
 
 
+def ancestry(nodes):
+    # Use only affirmative definitions. Never bootstrap a correction from other proposed edges.
+    parents = {a: {b for b in nodes if a != b and stated_as(nodes[a], nodes[b], "IS_A", [])}
+               for a in nodes}
+    for via in parents:
+        for start in parents:
+            if via in parents[start]:
+                parents[start].update(parents[via])
+    return parents
+
+
+def relation_issues(data):
+    nodes = {n["label"]: n for n in data.get("concepts", []) if isinstance(n, dict) and "label" in n}
+    parents = None
+    issues = {}
+    for i, e in enumerate(data.get("relations", [])):
+        if not isinstance(e, dict) or not all(isinstance(e.get(k), str) for k in ("source","target","label","category")):
+            continue
+        reasons = []
+        label, category = e["label"].strip(), e["category"]
+        if coded(label):
+            reasons.append("名称使用了内部类别，请按用户语言写出自然谓语")
+        if ((category == "IS_A" and CLASS_PARENT.search(label)) or
+            (category == "HAS_SUBTYPE" and SUBTYPE.fullmatch(label)) or
+            (category == "PART_OF" and PART_PARENT.search(label)) or
+            (category == "HAS_PART" and PART_CHILD.fullmatch(label))):
+            reasons.append("谓语与类别所要求的方向相反")
+        a, b, kind = canonical(e)
+        if category in HIERARCHY and a in nodes and b in nodes:
+            conflict = direction(e, nodes)
+            if kind == "IS_A" and parents is None:
+                parents = ancestry(nodes)
+            if (conflict and conflict[0] == "invalid") or (kind == "IS_A" and a in parents[b]):
+                reasons.append(f"方向与定义、上位链或证据冲突。核对 {b} → {a} ({kind})")
+        if reasons:
+            issues[i] = reasons
+    return issues
+
+
 def check_model(data):
-    # Called after shape, references and grounding validation. Repair only model-authored edges.
-    nodes={n["label"]:n for n in data.get("concepts",[]) if isinstance(n,dict) and "label" in n}
-    issues={}
-    for i,e in enumerate(data.get("relations",[])):
-        if not isinstance(e,dict) or not all(k in e for k in ("source","target","label","category")):
-            continue
-        if not isinstance(e["label"],str):
-            continue
-        if coded(e["label"]):
-            issues[i]="Write a natural verb phrase, not a category code. Recheck the direction."
-        elif e["category"] in HIERARCHY and e["source"] in nodes and e["target"] in nodes:
-            conflict=direction(e,nodes)
-            if conflict and conflict[0]=="invalid":
-                issues[i]=conflict[1]
-            elif ((e["category"]=="IS_A" and CLASS_PARENT.search(e["label"])) or
-                  (e["category"]=="HAS_SUBTYPE" and SUBTYPE.fullmatch(e["label"])) or
-                  (e["category"]=="PART_OF" and PART_PARENT.search(e["label"])) or
-                  (e["category"]=="HAS_PART" and PART_CHILD.fullmatch(e["label"]))):
-                issues[i]="The predicate reverses the category direction. Recheck the two concepts."
+    issues = relation_issues(data)
     if issues:
         raise RelationError(issues)
 

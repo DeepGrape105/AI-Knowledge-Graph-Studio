@@ -29,7 +29,10 @@ source = source[:source.index('    title="验收"')]+'''
     async def send(text):
         await fill(".studio-chat textarea",text)
         await click("发送")
-    await send("脑暴：光伏发电")
+    await fill(".studio-chat textarea","光伏发电")
+    await js("q('.topic-bar button').click()")
+    await wait("has('只回答问题') && !has('点选后直接发送')")
+    await click("按主题生成候选")
     await wait("q('.ai-map .react-flow__node') && has('候选审核')")
     await wait("q('.studio-review')?.textContent.includes('光伏发电 → 探索方向 → 核心概念')")
     await wait("q('.ai-map .react-flow__edge-path[marker-end]') && q('.ai-map').textContent.includes('探索方向')")
@@ -48,15 +51,15 @@ source = source[:source.index('    title="验收"')]+'''
     await wait("q('.topic-bar').textContent.includes('第 1 版')")
     await click("取消引用")
     await send("脑暴：计算机网络")
-    await wait("document.querySelectorAll('.topic-link').length>5 && q('.topic-bar').textContent.includes('计算机网络')")
+    await wait("document.querySelectorAll('.topic-link').length>5 && q('.ai-map').textContent.includes('计算机网络') && q('.ai-map').textContent.includes('光伏发电')")
     await wait("q('.ai-map .react-flow__node') && has('候选审核')")
-    await send("继续完善光伏发电和计算机网络")
-    await wait("q('.topic-options') && has('点选后直接发送')")
+    await send("继续完善不明确的内容")
+    await wait("q('.topic-options') && !has('选择要引用的话题')")
     await click("新建会话")
     await wait("document.querySelectorAll('.ai-sessions option').length===2 && q('.studio-chat textarea').value===''")
     await js("const s=q('.ai-sessions select');s.selectedIndex=0;s.dispatchEvent(new Event('change',{bubbles:true}))")
-    await wait("q('.topic-options') && q('.studio-chat textarea').value.includes('光伏发电')")
-    helpers=("window.q="+await js("q.toString()")+";window.has="+await js("has.toString()")+";window.read="+await js("read.toString()"))
+    await wait("q('.topic-options') && q('.studio-chat textarea').value.includes('不明确')")
+    helpers=("window.q="+await js("q.toString()")+";window.has="+await js("has.toString()")+";window.fill="+await js("fill.toString()")+";window.btn="+await js("btn.toString()")+";window.read="+await js("read.toString()"))
     await js("location.reload()")
     await asyncio.sleep(.45)
     await wait("document.readyState===\'complete\' && performance.getEntriesByType(\'navigation\')[0].type===\'reload\'")
@@ -67,14 +70,86 @@ source = source[:source.index('    title="验收"')]+'''
     await js("q('.kn-chat-toggle').click()")
     await wait("document.querySelectorAll('.ai-sessions option').length===2")
     await js("const s2=q('.ai-sessions select');s2.value=[...s2.options].find(o=>o.textContent.includes('1')).value;s2.dispatchEvent(new Event('change',{bubbles:true}))")
-    await wait("q('.topic-options') && q('.studio-chat textarea').value.includes('光伏发电')")
+    await wait("q('.topic-options') && q('.studio-chat textarea').value.includes('不明确')")
     await wait("q('.studio-chat input[type=file]').disabled && !q('.topic-options button').disabled")
-    await js("const b=q('.topic-options button');b.click();b.click()")
+    await fill(".studio-chat textarea","光伏发电")
+    await js("const b=q('.ai-send button[type=submit]');b.click();b.click()")
     await wait("!q('.topic-options') && q('.studio-chat textarea').value==='' && has('待审核')")
-    await wait("read('/api/graph/v1').then(async g=>{const c='/api/studio/graphs/'+g[0].id+'/chats/'+q('.ai-sessions select').value;const x=await read(c);return x.messages.filter(m=>m.content==='继续完善光伏发电和计算机网络').length===1 && x.tasks.every(t=>t.status==='REVIEW') && x.knowledge_revision===0})")
+    await wait("read('/api/graph/v1').then(async g=>{const c='/api/studio/graphs/'+g[0].id+'/chats/'+q('.ai-sessions select').value;const x=await read(c);return x.messages.filter(m=>m.content==='光伏发电').length===2 && x.tasks.length===2 && x.tasks.every(t=>t.status==='REVIEW') && x.knowledge_revision===0})")
+    trace = ROOT/"evaluation/private/replay-relations/calls.json"
+    if trace.exists():
+        import json as trace_json
+        from unittest.mock import patch
+        from studio.provider import Provider
+        replies = [r["output"] for r in trace_json.loads(trace.read_text(encoding="utf-8-sig"))
+                   if r["status"] == 200 and r["step"] in ("planner","generate/model","generate/repair")]
+        async def replay(*args, **kwargs):
+            return httpx.Response(200,json=replies.pop(0))
+        await click("新建会话")
+        await wait("has('今天想探索什么') && q('.ai-map')?.textContent.includes('光伏发电')")
+        with patch.object(Provider,"post",replay), patch.dict(os.environ,STUDIO_MODEL_URL="https://fixture.invalid",
+                STUDIO_MODEL_NAME="fixture", STUDIO_STREAM_DRAFTS="1"):
+            failed = {"choices":[{"message":{"content":"{}"}}],"usage":{"total_tokens":12}}
+            replies[1:1] = [failed, failed]
+            await send("人工智能")
+            await wait("has('重试上次请求') && has('执行失败')")
+            await click("重试上次请求")
+            await wait("has('第 2 版')")
+            await wait("q('.ai-partial-notice')?.textContent.includes('4 条关系') && has('候选审核')")
+            await wait("q('.ai-map')?.textContent.includes('机器学习') && q('.ai-map').textContent.includes('计算机网络')")
+            if replies:
+                raise RuntimeError("Unused recorded model responses")
+        await send("只解释机器学习，不要修改图谱")
+        await wait("q('.kn-assistant') && !q('.node-actions') && has('第 2 版')")
+        edges = [dict(source="机器学习",target="异常检测",category="APPLIED_TO",label="用于"),
+                 dict(source="异常检测",target="计算机网络",category="APPLIED_TO",label="应用于")]
+        replies.append({"choices":[{"message":{"content":trace_json.dumps(dict(
+            concepts=[dict(label="异常检测",definition="识别偏离正常行为的观测。")],relations=edges))}}],
+            "usage":{"total_tokens":20}})
+        with patch.object(Provider,"post",replay), patch.dict(os.environ,STUDIO_MODEL_URL="https://fixture.invalid",
+                STUDIO_MODEL_NAME="fixture",STUDIO_STREAM_DRAFTS="1"):
+            await send("机器学习")
+            await wait("!q('.node-actions') && has('第 3 版') && has('待审核') && q('.ai-map').textContent.includes('异常检测')")
+            await wait("q('.ai-map').textContent.includes('应用于') && [...document.querySelectorAll('.ai-map .react-flow__node')].filter(n=>n.textContent.includes('计算机网络')).length===1")
+            if replies:
+                raise RuntimeError("Expansion did not consume recorded fixture")
+        print("network passed: two chats, merged preview, automatic expansion, cross-topic edge, one endpoint")
+        print("browser replay passed: failed task retry, 3 concepts, 4 isolated relations, partial review notice")
+    await click("返回图谱")
+    await wait("!q('.studio-chat')?.open")
+    await wait("q('.v1-save-status')?.textContent==='已保存'")
+    await js("q('[aria-label=修改当前图谱名称]').click()")
+    await wait("q('#graph-new-title')?.value==='Task11测试'")
+    await fill("#graph-new-title","    ")
+    await wait("q('.kn-graph-dialog button[type=submit]').disabled")
+    await fill("#graph-new-title","  新名称  ")
+    await click("保存名称")
+    await wait("!q('.kn-graph-dialog') && q('.v1-toolbar-title')?.textContent==='新名称'")
+    await wait("read('/api/graph/v1').then(gs=>gs.length===1 && gs[0].title==='新名称')")
+    await fill("#v1-graph-title","临时副图")
+    await click("创建空图谱")
+    await wait("q('.v1-toolbar-title')?.textContent==='临时副图' && q('.v1-save-status')?.textContent==='已保存'")
+    await js("[...document.querySelectorAll('.kn-graph-tool')].find(b=>b.ariaLabel==='重命名图谱 新名称').click()")
+    await fill("#graph-new-title","保留图")
+    await click("保存名称")
+    await wait("!q('.kn-graph-dialog') && q('.v1-graph-list').textContent.includes('保留图') && q('.v1-toolbar-title').textContent==='临时副图'")
+    await js("q('.v1-graph-list button.active').parentElement.querySelector('.kn-graph-delete').click()")
+    await wait("q('.kn-graph-dialog strong')?.textContent==='临时副图'")
+    await js("q('.kn-graph-dialog button[type=button]').click()")
+    await wait("!q('.kn-graph-dialog') && document.querySelectorAll('.v1-graph-list li').length===2")
+    await js("q('.v1-graph-list button.active').parentElement.querySelector('.kn-graph-delete').click()")
+    await click("确认删除")
+    await wait("q('.v1-toolbar-title')?.textContent==='保留图' && q('.v1-save-status')?.textContent==='已保存'")
+    await wait("read('/api/graph/v1').then(gs=>gs.length===1 && gs[0].title==='保留图')")
+    await js("q('.kn-graph-delete').click()")
+    await click("确认删除")
+    await wait("!q('.kn-graph-dialog') && !q('.v1-graph-list li') && q('.v1-toolbar-title').textContent==='知识图谱工作台'")
+    await wait("read('/api/graph/v1').then(gs=>gs.length===0)")
+    print("graph checks passed: rename current/inactive, whitespace, cancel, delete, switch, empty, persistence")
     print("browser checks passed: relation predicate, arrow, node, answer, history, clarification, session switch, reload, attachment guard, double send, DB")
 ''' + source[source.index("async def main(profile)"):source.index("with tempfile.TemporaryDirectory")]
 source=source.replace("b.innerText===t","b.textContent.trim()===t").replace("http://127.0.0.1:13331/", "http://127.0.0.1:{PORT}/").replace('base="http','base=f"http').replace('"--headless=new"', '"--window-size=1360,900","--headless=new"')
+source=source.replace('if await js("Boolean("+expression+")"):', 'if await js("Promise.resolve("+expression+").then(Boolean)"):')
 exec(source)
 
 

@@ -6,6 +6,18 @@ import { DraftPreview, type Draft } from './DraftPreview';
 import MarkdownIt from 'markdown-it';
 import './chatActivity.css';
 
+function RetryTime({ at }: { at: string }) {
+  const [now, setNow] = useState(Date.now);
+  const seconds = Math.ceil((Date.parse(at) - now) / 1000);
+  const pending = seconds > 0;
+  useEffect(() => {
+    if (!pending) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [pending]);
+  return <small aria-live="off"> · {pending ? `预计 ${seconds} 秒后重试` : '等待调度'}</small>;
+}
+
 export type Activity = {
   id: string;
   task_id: string;
@@ -17,6 +29,7 @@ export type Activity = {
   at: string;
   status: 'waiting' | 'active' | 'complete';
   retry_at?: string;
+  notice?: string;
   completed?: number;
   total?: number;
 };
@@ -123,10 +136,7 @@ export function ChatActivity({
                     </small>
                   )}
                   {current && active && item.retry_at && (
-                    <small>
-                      {' '}
-                      · 预计 {new Date(item.retry_at).toLocaleTimeString('zh-CN', { hour12: false })} 继续
-                    </small>
+                    <RetryTime at={item.retry_at} />
                   )}
                 </span>
               </li>

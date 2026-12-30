@@ -23,7 +23,7 @@ def activity(entry):
     if entry["event_type"] == "step":
         if data.get("status") == "RETRY_WAIT":
             stage, status = "waiting", "waiting"
-            label = "模型服务繁忙，稍后自动重试" if data.get("error_code") == "HTTP_429" else "等待继续处理"
+            label = "模型服务限流，将自动重试，无需重新发送" if data.get("error_code") == "HTTP_429" else "等待继续处理"
             extra["retry_at"] = data.get("next_attempt_at")
         elif data.get("step_key") == "generate/repair":
             stage, label = "repair", "修正未通过校验的候选"
@@ -44,6 +44,9 @@ def activity(entry):
         status = "complete"
     elif stage == "summary":
         counts = data["counts"]
+        if data.get("isolated"):
+            extra["notice"] = (f"部分生成成功。{data['isolated']} 条关系未通过校验，已隔离，不会写入正式图谱。"
+                               "可以继续发送「重新梳理这些概念之间的关系」。")
         text = "、".join(str(counts[k])+name for k,name in (
             ("CONCEPT"," 个概念"),("RELATION"," 条关系"),("ASSERTION"," 条断言")) if counts[k])
         label = "已核对" + text + "，等待审核"

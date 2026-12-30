@@ -305,7 +305,7 @@ class Agent:
                     # Duplicate detection uses the full inventory. It need not compete with the focus in the prompt.
                     view["context"]["expand_node"] = context["expand_node"]
             checks = []
-            result = generation.parse(raw, self.protocol, kind, chunk, repair, view=view, findings=checks)
+            result = generation.parse_candidate(raw, self.protocol, kind, chunk, repair, view=view, findings=checks)
             if checks:
                 result["_checks"] = checks
             return result

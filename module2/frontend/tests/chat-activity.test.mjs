@@ -27,11 +27,13 @@ test('retry schedule is visible while working, collapsed after review', () => {
       at: new Date().toISOString(),
       label: '等待继续处理',
       status: 'waiting',
-      retry_at: new Date().toISOString(),
+      retry_at: new Date(Date.now() + 60000).toISOString(),
     },
   ];
   assert.match(render(ChatActivity, { items, status: 'WORKING' }), /预计/);
   assert.doesNotMatch(render(ChatActivity, { items, status: 'REVIEW' }), /预计/);
+  items[0].retry_at = new Date(Date.now() - 1000).toISOString();
+  assert.match(render(ChatActivity, { items, status: 'WORKING' }), /等待调度/);
 });
 
 test('public live draft is plain text and disappears into one completed event', () => {

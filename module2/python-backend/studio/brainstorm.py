@@ -10,6 +10,14 @@ def direct_topic(text):
 
 
 def empty_topic(run, context, has_documents):
+    edit = run.get("edit") or {}
+    if (edit.get("normalization") == "new_subject" and edit.get("research") == "auto"
+            and edit.get("strategy") == "add" and not edit.get("references")
+            and run["intent"] == "BRAINSTORM" and (run["revision"] == 1 or run.get("retry_initial")) and run["base_knowledge_revision"] == 0
+            and context["task"]["action"] == "CREATE_TASK" and not has_documents
+            and not context.get("dependency_results") and not context.get("prior_candidate")
+            and not context.get("shared_attachments") and not any(context["subgraph"].values())):
+        return True
     return (os.getenv("STUDIO_FAST_BRAINSTORM") == "1"
             and run["intent"] == "BRAINSTORM"
             and run["base_knowledge_revision"] == 0 and not has_documents

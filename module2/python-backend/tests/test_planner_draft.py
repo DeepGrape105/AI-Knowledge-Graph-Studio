@@ -179,3 +179,22 @@ def test_planner_does_not_repair_semantic_protocol_conflicts(monkeypatch, raw):
         send_draft(monkeypatch, [raw], calls)
     assert (error.value.status, error.value.code) == (502, "PLANNER_PROTOCOL_ERROR")
     assert len(calls) == 1
+
+
+def test_single_normalized_subject_only_skips_empty_unconstrained_research():
+    edit = dict(normalization="new_subject", research="auto", strategy="add")
+    run = dict(intent="BRAINSTORM", revision=1, base_knowledge_revision=0, instructions=["乐器"], edit=edit)
+    ctx = dict(task=dict(action="CREATE_TASK"), subgraph=dict(concepts=[]))
+    assert empty_topic(run, ctx, False)
+    assert not empty_topic(run, ctx, True)
+    assert not empty_topic(run, dict(ctx, dependency_results=["earlier"]), False)
+    assert not empty_topic(dict(run,base_knowledge_revision=1), ctx, False)
+    assert not empty_topic(dict(run,edit=dict(edit,research="required")), ctx, False)
+    assert not empty_topic(dict(run,edit=dict(edit,references=["prior"])), ctx, False)
+
+
+def test_planner_trailing_separator_is_local(monkeypatch):
+    calls = []
+    raw = '{"actions":[{"kind":"QUESTION","content":"数组 ,] 和 ,} 是什么",},],}'
+    plan = send_draft(monkeypatch, [raw], calls)
+    assert len(calls) == 1 and plan.actions[0].content == "数组 ,] 和 ,} 是什么"

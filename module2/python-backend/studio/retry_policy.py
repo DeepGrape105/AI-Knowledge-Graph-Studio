@@ -26,10 +26,8 @@ class RetryPolicy:
             response = error.response
             status = response.status_code
             retry_after = response.headers.get("Retry-After")
-            if (status == 429 and not retry_after and (error.request.url.host == "api.siliconflow.cn"
-                    or (response.is_stream_consumed and b"tpm limit reached" in response.content.lower()))):
-                # A per-minute token limit cannot recover on sub-second retries.
-                retry_after = "61"
+            if status == 429 and not retry_after:
+                retry_after = rate_limit_hint(response)
             return StepFailure(f"HTTP_{status}", status in {408, 429} or 500 <= status < 600, retry_after)
         if isinstance(error, (TimeoutError, httpx.TimeoutException)):
             return StepFailure("TIMEOUT", True)
@@ -47,6 +45,9 @@ class RetryPolicy:
         if not failure.retryable or attempt_count >= self.max_attempts:
             return None
         ceiling = min(self.max_delay, self.initial_delay * 2 ** max(0, attempt_count - 1))
+        if failure.code == "HTTP_429" and not failure.retry_after:
+            base = min(self.max_delay, 5 * 3 ** (attempt_count - 1))
+            return uniform(base, min(self.max_delay, base * 1.4))
         return max(uniform(0, ceiling), self.retry_after_seconds(failure.retry_after, now))
 
     def retry_after_seconds(self, value, now):
@@ -67,3 +68,11 @@ class RetryPolicy:
 
 
 DOCUMENT_RETRY = RetryPolicy()
+
+
+def rate_limit_hint(response):
+    # A confirmed minute quota cannot recover on sub-second retries.
+    if response.is_stream_consumed and any(marker in response.content.lower() for marker in
+            (b"tpm limit", b"rpm limit", b"tokens per minute", b"requests per minute")):
+        return "61"
+    return None

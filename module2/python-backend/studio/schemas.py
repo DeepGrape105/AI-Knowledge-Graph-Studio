@@ -31,7 +31,7 @@ class Message(Input):
     message_ids: list[UUID] = Field(default_factory=list, max_length=12)
     expected_revision: int | None = Field(default=None, ge=1)
     expected_status: Literal["WORKING","REVIEW","FAILED","FINALIZED","RESPONDED"] | None = None
-    operation: Literal["expand","explain","delete","define"] | None = None
+    operation: Literal["expand","explain","delete","define","brainstorm","answer","retry"] | None = None
     shared_attachment_ids: list[UUID] = Field(default_factory=list, max_length=8)
     request_id: UUID
     content: Content

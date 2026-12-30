@@ -60,6 +60,10 @@ async def submit(sessions, graph_id: UUID, chat_id: UUID, owner: UUID, body: Mes
             context = await planner_context(db, chat_id, body.task_id, conversation, knowledge)
             if body.routing:
                 await topics.enrich(db, graph_id, chat_id, body, context, knowledge)
+                if not upload:
+                    from .network import proposals
+                    context["network"] = await proposals(db,graph_id,owner,knowledge["knowledge_revision"])
+                    body = await topics.node_choice(db, graph_id, chat_id, body, context)
 
         # External planning runs with no open database transaction.
         started = perf_counter()
@@ -70,7 +74,7 @@ async def submit(sessions, graph_id: UUID, chat_id: UUID, owner: UUID, body: Mes
         try:
             if body.routing and not upload:
                 plan = topics.shortcut(body, context)
-                source = "ui" if body.operation else "explicit"
+                source = "network" if context.get("focus") else "ui" if body.operation else "explicit"
                 if plan is None:
                     if os.getenv("STUDIO_MODEL_URL"):
                         source = "planner"
@@ -78,6 +82,19 @@ async def submit(sessions, graph_id: UUID, chat_id: UUID, owner: UUID, body: Mes
                     else:
                         source = "offline"
                         plan = topics.offline(body, context)
+                if source in ("planner","offline") and len(plan.actions)==1 and not body.references:
+                    action = plan.actions[0]
+                    semantics = action.semantics or {}
+                    labels = semantics.get("nodes",[])
+                    if (action.kind=="IMPROVE" and semantics.get("strategy")=="expand"
+                            and len(labels)==1 and labels[0] in body.content
+                            and not semantics.get("previous_version") and not semantics.get("messages")
+                            and action.target.kind=="selected_task" and body.routing=="auto"):
+                        async with sessions() as db:
+                            body = await topics.node_choice(db,graph_id,chat_id,body,context,labels[0])
+                        if context.get("focus") and not body.task_id:
+                            from dataclasses import replace
+                            plan = replace(plan,actions=(replace(action,kind="CREATE_TASK",target=None),))
                 body, plan = topics.bind(body, context, plan, source)
                 async with sessions() as db:
                     body = await topics.resolve_objects(db, chat_id, body, plan, context)

@@ -34,6 +34,15 @@ def bundle(out):
             name = "evaluation/private/topic-live-20261229-"+stamp+"/conversation.json"
             if (ROOT/name).exists():
                 add(ROOT/name,name)
+        name = "evaluation/private/replay-relations/calls.json"
+        if (ROOT/name).exists():
+            add(ROOT/name, name)
+        name = "evaluation/private/replay-planner/planner.json"
+        if (ROOT/name).exists():
+            add(ROOT/name, name)
+        name = "evaluation/private/replay-expansion/planner.json"
+        if (ROOT/name).exists():
+            add(ROOT/name, name)
     out.seek(0)
 
 

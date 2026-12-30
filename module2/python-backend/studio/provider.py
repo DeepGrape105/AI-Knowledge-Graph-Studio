@@ -123,7 +123,7 @@ class Provider:
             except (httpx.HTTPStatusError, httpx.TimeoutException, httpx.NetworkError) as error:
                 self.budget.tokens += estimate + output_limit
                 status = error.response.status_code if isinstance(error, httpx.HTTPStatusError) else None
-                if tracked or attempt or (status is not None and status not in {408, 429} and status < 500):
+                if tracked or attempt or (status is not None and status != 408 and status < 500):
                     raise
             except ValueError:
                 self.budget.tokens += estimate + output_limit

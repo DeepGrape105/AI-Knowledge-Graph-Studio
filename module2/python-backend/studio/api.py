@@ -99,7 +99,9 @@ async def state(request: Request, graph_id: UUID, chat_id: UUID, owner: Owner):
         await hydrate(db, chat_id, tasks)
         cursor = await one(db, "SELECT coalesce(max(id),0) AS id FROM studio_event_log WHERE chat_id=:id", id=chat_id)
         current = await graph(db, graph_id, owner)
-        return {"messages": list(reversed(messages)), "tasks": tasks, "cursor": str(cursor["id"]),
+        from .network import proposals, preview
+        network = preview(await proposals(db,graph_id,owner,current["knowledge_revision"],display=True))
+        return {"messages": list(reversed(messages)), "network":network, "tasks": tasks, "cursor": str(cursor["id"]),
                 "knowledge_revision": current["knowledge_revision"]}
 
 
@@ -250,6 +252,8 @@ async def restore(request: Request, graph_id: UUID, chat_id: UUID, source_id: UU
 
 async def event_stream(sessions, chat_id, cursor, expires, *, scope=None):
     last_revision = None
+    last_network = 0
+    next_network_check = 0.0
     cutoff = min(expires, time.time() + 30)
     next_keepalive = 0.0
     while time.time() < cutoff:
@@ -262,10 +266,21 @@ async def event_stream(sessions, chat_id, cursor, expires, *, scope=None):
                                 chat=chat_id, cursor=cursor)
             if scope:
                 current = await graph(db, *scope)
+                if time.monotonic() >= next_network_check:
+                    next_network_check = time.monotonic() + 2
+                    signal = await one(db, """SELECT coalesce(max(e.id),0) AS latest
+                        FROM studio_chat s JOIN studio_event_log e ON e.chat_id=s.id
+                        WHERE s.graph_id=:g AND s.owner_user_id=:owner AND s.id<>:chat
+                        AND e.event_type IN ('candidate','finalized','failed','queued','run_finished')""",
+                        g=scope[0],owner=scope[1],chat=chat_id)
+                    current["network_signal"] = signal["latest"]
         # A revision is a live graph signal, not a durable chat event. Never advance Last-Event-ID.
         if scope and current["knowledge_revision"] != last_revision:
             last_revision = current["knowledge_revision"]
             yield f"event: knowledge_revision\ndata: {last_revision}\n\n"
+        if scope and "network_signal" in current and current["network_signal"] != last_network:
+            last_network = current["network_signal"]
+            yield f"event: network_revision\ndata: {last_network}\n\n"
         for entry in events:
             cursor = entry["id"]
             if entry["event_type"] in ("progress", "step"):

@@ -449,3 +449,35 @@ async def test_local_ref_follow_up(f):
     assert result["task_id"] not in (selected,first["task_id"])
     assert await run_once(f.sessions,f.worker)
     assert (await f.state())["tasks"][0]["status"]=="REVIEW"
+
+@scenario
+async def test_subject_with_lookup_does_not_ask_for_missing_task(f):
+    for i,name in enumerate(("人工智能","量子光学","Data Science")):
+        raw=dict(kind="CREATE_TASK",content=name+"概述",semantics=dict(
+            strategy="lookup",nodes=[name],research="auto"),depends_on=[])
+        with Script(reply(actions=[raw])) as calls:
+            result=await f.submit(name,routing="new" if i else "auto")
+        assert len(calls.bodies)==1
+        assert result["context"]["normalization"]=="new_subject"
+        assert result["context"]["strategy"]=="add" and result["context"]["labels"]==[]
+        assert result["actions"][0]["kind"]=="CREATE_TASK"
+        assert await run_once(f.sessions,f.worker)
+        async with f.sessions() as db:
+            record=await rows(db,"SELECT instructions FROM studio_task_revision WHERE task_id=CAST(:t AS uuid)",t=result["task_id"])
+        assert record[0]["instructions"]==[name]
+    assert (await f.state())["knowledge_revision"]==0
+
+
+@scenario
+async def test_ambiguous_intent_does_not_create_or_offer_invalid_targets(f):
+    for text in ("什么是量子光学？","解释量子光学","How does it work","只解释，不修改图谱"):
+        with Script(reply(actions=[dict(kind="CREATE_TASK",content=text,
+                                       semantics=dict(strategy="lookup",nodes=[text]))])):
+            r=await ask_error(f,text)
+        assert r.status_code==422
+        assert (await f.state())["tasks"]==[]
+    assert (await f.submit("量子光学",routing="new",operation="answer")).get("answer")
+    assert not (await f.state())["tasks"]
+    result=await f.submit("量子光学",routing="new",operation="brainstorm")
+    assert result["context"]["source"]=="ui" and result["task_id"]
+    assert await run_once(f.sessions,f.worker)

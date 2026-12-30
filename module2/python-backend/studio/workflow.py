@@ -200,9 +200,28 @@ async def retrieve_graph(state: WorkflowState, runtime: Runtime[Agent]):
     context = {**state["context"], "subgraph": result}
     anchor = None
     edit = agent.run.get("edit") or {}
+    if not state["chunks"] and edit.get("network_neighbors"):
+        contract = task_scope.contract(context,False)
+        if contract["kind"]=="open" and contract["source"]=="proposal" and not contract["counts"]:
+            context["network_neighbors"] = edit["network_neighbors"]
     if edit.get("strategy") == "expand" and not state["chunks"]:
-        anchor = expansion.focus(context, state.get("baseline", []), task_scope.contract(context, False), edit)
+        if edit.get("network_focus"):
+            ref = edit["references"][0]
+            if ref["kind"]=="formal":
+                # Use the server-resolved identity even when lexical retrieval returned homonyms.
+                result = dict(result, concepts=[dict(id=ref["id"],label=ref["label"],
+                    definition=ref["definition"],identity="unique",can_cite=False),
+                    *(n for n in result.get("concepts",[]) if n["label"]!=ref["label"])])
+                context["subgraph"] = result
+        if edit.get("network_focus") and edit["references"][0]["kind"]=="network":
+            ref = edit["references"][0]
+            anchor = dict(label=ref["label"], definition=ref["definition"], origin="candidate",
+                          known_labels=[ref["label"]],links=[],additional=[])
+        else:
+            anchor = expansion.focus(context, state.get("baseline", []), task_scope.contract(context, False), edit)
         if anchor:
+            anchor["known_labels"] = list(dict.fromkeys([*anchor["known_labels"],
+                *(n["label"] for n in context.get("network_neighbors",[]))]))
             context["expand_node"] = anchor
             # The planner persisted only durable clauses, never infer constraints from old goals here.
             context["instructions"] = context["instructions"][-1:]
@@ -368,18 +387,23 @@ async def validate(state: WorkflowState, runtime: Runtime[Agent]):
     baseline = state.get("baseline", []) if not state.get("outcome") else []
     if baseline:
         parts.append({"baseline_hash": fingerprint(baseline), "edit": edit})
-    identity = agent.identity(VALIDATE, "candidate-validation-v3",
+    identity = agent.identity(VALIDATE, "candidate-validation-v4",
                               [run["revision"], agent.observations, state.get("outcome"), parts])
 
     async def build():
         sequence = count()
         # Diagnostic fields remain in the step ledger, never in the formal graph.
-        graphs = [({k: v for k, v in value.items() if k != "_checks"}, source)
+        graphs = [({k: v for k, v in value.items() if k not in ("_checks", "_quarantined")}, source)
                   for value, source in state["parts"]]
         operations = combine(graphs, new_id=lambda: uuid5(run["task_id"], f"{identity.input_hash}/{next(sequence)}"))
         async with agent.sessions() as db:
             await require_current_graph(db, run)
             observations = await load_observations(db, run, agent.observations)
+            if edit.get("network_focus") and edit["references"][0]["kind"]=="formal":
+                ref = edit["references"][0]
+                for op in operations:
+                    if op["kind"]=="CREATE_CONCEPT" and op["label"]==ref["label"]:
+                        op["requested_entity_id"] = ref["id"]
             await resolve_existing(db, run["graph_id"], operations)
             relation_quality.annotate(operations)
             if operations and agent.provider.url and agent.protocol == "D":
