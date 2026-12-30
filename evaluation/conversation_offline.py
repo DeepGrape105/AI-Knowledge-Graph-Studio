@@ -43,6 +43,9 @@ def bundle(out):
         name = "evaluation/private/replay-expansion/planner.json"
         if (ROOT/name).exists():
             add(ROOT/name, name)
+        name = "evaluation/private/answer-rate-limit.json"
+        if (ROOT/name).exists():
+            add(ROOT/name, name)
     out.seek(0)
 
 

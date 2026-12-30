@@ -53,3 +53,7 @@
 .studio-materials small, .studio-catalog label { display: block; margin: 5px 0; }
 .studio-catalog { max-height: 24dvh; overflow-y: auto; padding: 4px; }
 .studio-catalog blockquote { margin: 8px 0; padding-left: 8px; border-left: 3px solid #537ab2; white-space: pre-wrap; }
+
+.ai-compose .answer-wait { display:flex; align-items:center; gap:8px; padding:9px 12px;
+  border-radius:10px; color:#73501b; background:#fff6e2; font-size:13px; line-height:1.55 }
+.ai-compose .answer-wait button { flex:none; margin-left:auto }

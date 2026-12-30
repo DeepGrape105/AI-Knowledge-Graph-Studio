@@ -4,6 +4,8 @@ import type { Draft } from './DraftPreview';
 import { Answer, ChatActivity, highlight, type Activity } from './ChatActivity';
 import { RefreshCw, TriangleAlert, Sparkles, ArrowLeft, Plus, Paperclip, ArrowUp, X, History, ListChecks, Compass, Network, BookOpen, Check, Ellipsis, LocateFixed, Undo2 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { privateStorageKey } from '../utils/privateStorage';
+import { maxRetries, sendMessage, type WaitingAnswer } from './answerRetry';
 import { getAuthToken } from '../auth';
 import { MaterialPicker, SourceComparison, type Material } from './StudioMaterials';
 import { studioApi as api, StudioError } from './studioApi';
@@ -393,6 +395,31 @@ function Conversation({ holdPreview, nodeRef, clearNode, url, graphUrl, open, ap
   const [refs,setRefs]=useState<NodeReference[]>(pending?.refs??[]);
   const [selection, setSelection] = useState(pending?.topic??initialTask);
   const submittingLock=useRef(false);
+  const waitKey = privateStorageKey('answer-wait-' + url);
+  const controller = useRef<AbortController | null>(null);
+  const [waiting,setWaiting] = useState<{seconds:number;attempt:number;minute:boolean}|null>(null);
+  const [paused,setPaused] = useState<WaitingAnswer | null>(() => {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(waitKey) ?? 'null');
+      if (saved?.body?.request_id && typeof saved.body.content === 'string' &&
+          Number.isInteger(saved.attempt) && saved.attempt >= 1 && saved.attempt <= maxRetries &&
+          saved.due >= Date.now()-300000 && saved.due <= Date.now()+300000) return saved;
+      sessionStorage.removeItem(waitKey);
+    } catch { /* Storage is optional. */ }
+    return null;
+  });
+  function storeWait(record:WaitingAnswer|null) {
+    try {
+      if (record) sessionStorage.setItem(waitKey,JSON.stringify(record));
+      else sessionStorage.removeItem(waitKey);
+    } catch { /* In-memory countdown remains usable. */ }
+  }
+  useEffect(()=>()=>controller.current?.abort(),[]);
+  function cancelWait() {
+    storeWait(null);
+    setPaused(null);
+    controller.current?.abort();
+  }
   function clearPending(){
     sessionStorage.removeItem('clarify:'+url);
     setPending(undefined);setClarifying(false);
@@ -407,7 +434,7 @@ function Conversation({ holdPreview, nodeRef, clearNode, url, graphUrl, open, ap
   const [clarifying,setClarifying]=useState(!!pending);
   const [pinned,setPinned]=useState(false);
   const [version,setVersion]=useState<{task:string; number:number; operations:StudioOperation[]}>();
-  const [input, setInput] = useState(pending?.text??'');
+  const [input, setInput] = useState(paused?.body.content ?? pending?.text??'');
   const [shared,setShared] = useState<Material[]>([]);
   const [attachment, setAttachment] = useState<File | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -591,17 +618,17 @@ function Conversation({ holdPreview, nodeRef, clearNode, url, graphUrl, open, ap
     try{await api(url+'/tasks/'+task.id+'/stop?run_id='+task.run_id+'&revision='+task.revision,{body:{}});
       await refresh.current()}catch(e){setError((e as Error).message)}finally{setBusy(false)}
   }
-  const send = async (event: FormEvent, choice?:string,operation?:'delete'|'define'|'expand'|'explain'|'brainstorm'|'answer'|'retry',remove?:StudioOperation) => {
+  const send = async (event: Pick<FormEvent,'preventDefault'>, choice?:string,operation?:'delete'|'define'|'expand'|'explain'|'brainstorm'|'answer'|'retry',remove?:StudioOperation, resume?:WaitingAnswer) => {
     event.preventDefault();
     const selectedRefs:NodeReference[]=remove && task ? [{kind:'candidate',task_id:task.id,version:task.revision,id:remove.id,label:remove.label}]:refs;
     const content = operation==='retry'?'重新执行上次失败的请求':operation==='delete'?'移除候选「'+selectedRefs[0].label+'」':input.trim() || (operation==='expand'?'扩展引用节点':operation==='explain'?'解释引用节点':'');
-    if ((!content && !attachment) || busy || submittingLock.current) return;
+    if ((!content && !attachment) || busy || submittingLock.current || (paused && !resume)) return;
     const target=choice??(task?.intent==='RESTORE'?'':taskId);
     const selected=state?.tasks.find(t=>t.id===target);
     if (choice && pending && selected && pending.versions[choice]!==selected.revision+'/'+selected.status){
       setError('话题状态已变化，请核对最新候选后重新发送');clearPending();setPicker(false);return;
     }
-    if(selectedRefs.some(r=>r.task_id && r.task_id!==target)){
+    if(!resume && selectedRefs.some(r=>r.task_id && r.task_id!==target)){
       setError('候选引用属于其他话题，请先移除该引用');return;
     }
     if(operation==='define' && !input.trim()){setError('请在输入框填写完整的新定义');return}
@@ -614,6 +641,8 @@ function Conversation({ holdPreview, nodeRef, clearNode, url, graphUrl, open, ap
       ...(!taskId && !attachment && shared.length ? { shared_attachment_ids: shared.map(m => m.message_id) } : {}),
       mode: target===taskId && task?.status === 'WORKING' ? mode : 'AUTO' };
     submittingLock.current=true;
+    const requestController = new AbortController();
+    controller.current = requestController;
     const key = JSON.stringify(body);
     if (retry.current?.key !== key || retry.current.file !== attachment) {
       retry.current = { key, file: attachment, id: crypto.randomUUID() };
@@ -635,7 +664,12 @@ function Conversation({ holdPreview, nodeRef, clearNode, url, graphUrl, open, ap
         if (!response.ok) throw new Error(typeof payload.detail === 'string' ? payload.detail : '附件提交失败');
         result = payload;
       } else {
-        result = await api(`${url}/messages`, { body: { ...body, request_id: retry.current.id } });
+        const envelope = resume?.body ?? {...body,request_id:retry.current.id};
+        let saved:WaitingAnswer|null = null;
+        result = await sendMessage(url+'/messages',envelope,requestController.signal,(record,seconds)=>{
+          if (record && record!==saved) { saved=record; storeWait(record); }
+          setWaiting(record ? {seconds,attempt:record.attempt,minute:record.minute} : null);
+        },resume);
       }
       setInput('');
       setAttachment(null);
@@ -647,7 +681,9 @@ function Conversation({ holdPreview, nodeRef, clearNode, url, graphUrl, open, ap
       clearPending();setRefs([]);setQuoted([]);if(result.task_id)setSelection(result.task_id);
       await refresh.current();
     } catch (reason) {
-      if(reason instanceof StudioError && ['PLANNER_PROTOCOL_ERROR','INTENT_ACTION_REQUIRED'].includes(reason.code??'') &&
+      if (requestController.signal.aborted) {
+        setError('自动重试已取消，原问题已保留。');
+      } else if(reason instanceof StudioError && ['PLANNER_PROTOCOL_ERROR','INTENT_ACTION_REQUIRED'].includes(reason.code??'') &&
           !attachment && !refs.length && !quoted.length && !shared.length && !version){
         const next:Pending={fallback:true,text:content,refs:[],messages:[],topic:target,versions:{}};
         sessionStorage.setItem('clarify:'+url,JSON.stringify(next));setPending(next);
@@ -658,8 +694,13 @@ function Conversation({ holdPreview, nodeRef, clearNode, url, graphUrl, open, ap
         sessionStorage.setItem('clarify:'+url,JSON.stringify(next));setPending(next);
         setClarifying(true);setPicker(true);retry.current=null;setError('请在原消息中补充要探索的概念或希望修改的内容。');
         await refresh.current();
+      }else if (reason instanceof StudioError && reason.code === 'ANSWER_RATE_LIMITED' && reason.retryable) {
+        setError('已达到自动重试上限，原问题已保留。' + reason.message);
       }else setError((reason as Error).message);
     } finally {
+      if (!requestController.signal.aborted) storeWait(null);
+      controller.current=null;
+      setWaiting(null);
       submittingLock.current=false;setSubmitting(false);
       setBusy(false);
     }
@@ -682,6 +723,11 @@ function Conversation({ holdPreview, nodeRef, clearNode, url, graphUrl, open, ap
       setError((reason as Error).message);
     } finally { setBusy(false); }
   };
+  useEffect(()=>{
+    if (!paused || !state || submittingLock.current || !open) return;
+    setPaused(null);
+    void send({preventDefault(){}},undefined,undefined,undefined,paused);
+  },[paused,!!state,open]);
   const retryChunks = async () => {
     if (!task || busy) return;
     if (documentRetry.current?.task !== task.id) documentRetry.current = { task: task.id, id: crypto.randomUUID() };
@@ -726,7 +772,7 @@ function Conversation({ holdPreview, nodeRef, clearNode, url, graphUrl, open, ap
           <button className="topic-link" type="button" disabled={busy||!!attachment} onClick={()=>quote(message.id)}>引用消息</button>
           {message.filename && <small className="studio-attachment-name">{message.filename}</small>}</p>)}
       </div>
-      {submitting && <div role="status" className="kn-pending"><RefreshCw size={14} className="kn-spinning"/>
+      {submitting && !waiting && <div role="status" className="kn-pending"><RefreshCw size={14} className="kn-spinning"/>
         {attachment ? '正在提交附件…' : '正在处理你的请求…'}</div>}
       {task && <section className="ai-result">
       <strong><Sparkles size={17}/>{topic(task)}</strong>
@@ -800,6 +846,10 @@ function Conversation({ holdPreview, nodeRef, clearNode, url, graphUrl, open, ap
           {version && version.task===taskId && <div className="topic-version"><b>基于第 {version.number} 版继续 · 将生成新版供审核</b>
           {version.operations.map(o=><div key={o.id}>{o.label} {o.definition} {o.kind==='CREATE_CONCEPT'&&<button type="button" onClick={()=>pin({id:o.id,label:o.label,kind:'history',version:version.number,task_id:version.task})}>引用节点</button>}</div>)}</div>}
         </div>}
+        {waiting && <div className="answer-wait">
+          <span role="status">{waiting.minute ? '模型每分钟额度已用完' : '模型服务正在限流'}，{waiting.seconds} 秒后自动重试（{waiting.attempt}/{maxRetries}）。原问题已保留。</span>
+          <button type="button" onClick={cancelWait}>取消重试</button>
+        </div>}
         {error && <p role="alert">{error}</p>}
         {task?.status === 'WORKING' && !attachment && <label>补充方式 <select value={mode}
           onChange={event => setMode(event.target.value as Mode)}>
@@ -812,7 +862,7 @@ function Conversation({ holdPreview, nodeRef, clearNode, url, graphUrl, open, ap
             if (state) event.currentTarget.form?.requestSubmit();
           }
         }} placeholder='输入概念继续扩展，或直接提问'
-          disabled={busy} maxLength={16000} value={input} onChange={event => {setInput(event.target.value);if(clarifying){clearPending();setPicker(false);setError('')}}} />
+          disabled={busy || !!paused} maxLength={16000} value={input} onChange={event => {setInput(event.target.value);if(clarifying){clearPending();setPicker(false);setError('')}}} />
         {state && !taskId && !attachment && <MaterialPicker url={graphUrl} selected={shared}
           change={items => { setSelection(''); setShared(items); }} busy={busy} />}
         <div className="ai-send">

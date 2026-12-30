@@ -141,7 +141,8 @@ async def historical_candidate(request: Request, graph_id: UUID, chat_id: UUID, 
 
 @router.post("/chats/{chat_id}/messages")
 async def send(request: Request, graph_id: UUID, chat_id: UUID, owner: Owner, body: Message):
-    return await submit(request.app.state.sessions, graph_id, chat_id, owner, body)
+    return await submit(request.app.state.sessions, graph_id, chat_id, owner, body,
+                        answer_retry=request.headers.get("X-Studio-Answer-Retry") == "1")
 
 
 @router.post("/chats/{chat_id}/attachments")
@@ -374,6 +375,11 @@ async def readiness(request: Request):
 
 @app.exception_handler(Problem)
 async def handle_problem(_request: Request, error: Problem):
+    from .answers import AnswerRateLimit
+    if isinstance(error, AnswerRateLimit):
+        return JSONResponse({"detail": error.detail, "code": error.code, "retry_after": error.retry_after,
+                             "retryable": error.retryable, "minute_limit": error.minute_limit},
+                            status_code=429, headers={"Retry-After":str(error.retry_after)})
     payload = {"detail": error.detail}
     if error.code:
         payload["code"] = error.code

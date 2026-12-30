@@ -20,6 +20,9 @@ import tempfile
 # Reuse the project's Chromium transport, bounded waits and login helper.
 source = (ROOT/"evaluation/final/browser.py").read_text(encoding="utf8")
 source = source[:source.index('    title="验收"')]+'''
+    if "--answer" in sys.argv:
+        from answer_browser import replay_answer
+        return await replay_answer(js, wait, fill, click)
     if "--continuity" in sys.argv:
         from review_continuity import replay_review
         return await replay_review(js, wait, fill, click)

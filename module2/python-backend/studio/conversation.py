@@ -31,7 +31,9 @@ async def planner_context(db, chat_id, selected, conversation, knowledge):
             "selected_task_id": selected, "tasks": tasks}
 
 
-async def submit(sessions, graph_id: UUID, chat_id: UUID, owner: UUID, body: Message, upload: Upload | None = None):
+async def submit(sessions, graph_id: UUID, chat_id: UUID, owner: UUID, body: Message, upload: Upload | None = None, *, answer_retry=False):
+    if answer_retry and (not body.routing or upload):
+        raise Problem(409, "自动重试仅适用于只读问答")
     payload = body.model_dump(mode="json")
     for key in ("routing", "base_revision", "operation", "expected_revision", "expected_status"):
         if payload[key] is None:
@@ -57,10 +59,19 @@ async def submit(sessions, graph_id: UUID, chat_id: UUID, owner: UUID, body: Mes
         async with sessions() as db:
             conversation = await chat(db, graph_id, chat_id, owner)
             knowledge = await graph(db, graph_id, owner)
-            context = await planner_context(db, chat_id, body.task_id, conversation, knowledge)
+            simple = (body.operation == "answer" and body.routing == "new" and not body.task_id
+                      and not body.references and not body.message_ids and not body.shared_attachment_ids
+                      and answers.independent(body.content))
+            context = ({"tasks": [], "selected_task_id": None, "chat_title": conversation["title"],
+                        "graph_title": knowledge["title"]} if simple else
+                       await planner_context(db, chat_id, body.task_id, conversation, knowledge))
             if body.routing:
-                await topics.enrich(db, graph_id, chat_id, body, context, knowledge)
-                if not upload:
+                if simple:
+                    context.update(history=[], draft=None, refs=[], graph_revision=knowledge["knowledge_revision"],
+                                   dialogue={"history": []})
+                else:
+                    await topics.enrich(db, graph_id, chat_id, body, context, knowledge)
+                if not upload and body.operation not in ("answer","explain"):
                     from .network import proposals
                     context["network"] = await proposals(db,graph_id,owner,knowledge["knowledge_revision"])
                     body = await topics.node_choice(db, graph_id, chat_id, body, context)
@@ -95,6 +106,9 @@ async def submit(sessions, graph_id: UUID, chat_id: UUID, owner: UUID, body: Mes
                         if context.get("focus") and not body.task_id:
                             from dataclasses import replace
                             plan = replace(plan,actions=(replace(action,kind="CREATE_TASK",target=None),))
+                if answer_retry and (len(plan.actions) != 1 or plan.actions[0].kind != "QUESTION"):
+                    raise Problem(409, "会话上下文已变化，已停止自动重试。请确认问题后重新发送。",
+                                  code="ANSWER_RETRY_CHANGED")
                 body, plan = topics.bind(body, context, plan, source)
                 async with sessions() as db:
                     body = await topics.resolve_objects(db, chat_id, body, plan, context)
