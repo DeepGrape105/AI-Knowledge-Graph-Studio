@@ -4,7 +4,7 @@ from .db import rows
 
 
 async def proposals(db, graph_id, owner, revision, *, display=False):
-    batches = await rows(db, """SELECT t.id AS task_id,t.chat_id,c.revision,c.operations,t.intent
+    batches = await rows(db, """SELECT t.id AS task_id,t.chat_id,c.revision,c.operations,t.intent,c.base_knowledge_revision
         FROM studio_change_set c JOIN studio_agent_task t ON t.id=c.task_id
         JOIN studio_chat s ON s.id=t.chat_id
         WHERE s.graph_id=:g AND s.owner_user_id=:owner AND t.intent!='RESTORE'
@@ -12,14 +12,15 @@ async def proposals(db, graph_id, owner, revision, *, display=False):
           OR (:display AND t.status='WORKING' AND c.status='SUPERSEDED'
               AND c.revision=(SELECT max(prev.revision) FROM studio_change_set prev
                                WHERE prev.task_id=t.id AND prev.revision<t.revision)))
-        AND c.base_knowledge_revision=:rev ORDER BY t.created_at DESC,c.id""",
+        AND (c.base_knowledge_revision=:rev OR (:display AND c.base_knowledge_revision<:rev))
+        ORDER BY t.created_at DESC,c.id""",
         g=graph_id,owner=owner,rev=revision,display=display)
     return batches
 
 
 def preview(batches):
     keys = ("kind","id","label","source","target","entity_id","category","participants")
-    return [dict(task_id=b["task_id"],revision=b["revision"],operations=[
+    return [dict(task_id=b["task_id"],revision=b["revision"],base_knowledge_revision=b["base_knowledge_revision"],operations=[
         {k:o[k] for k in keys if k in o} for o in b["operations"]
         if o["kind"] in ("CREATE_CONCEPT","BIND_CONCEPT","CREATE_RELATION","CREATE_ASSERTION")])
         for b in batches]

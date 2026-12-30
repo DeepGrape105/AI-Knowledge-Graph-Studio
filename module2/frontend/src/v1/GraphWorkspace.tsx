@@ -8,6 +8,8 @@ import { Plus, PanelLeft, SlidersHorizontal, History, Maximize, Undo2, Redo2, El
   RefreshCw, LogOut, Workflow, FolderOpen, MousePointer2, Pencil, Trash2 } from 'lucide-react';
 import { getApiErrorMessage, graphV1Api, isApiConflict, isApiResultUnknown, pythonGraphService } from '../services/api';
 import { privateStorageKey } from '../utils/privateStorage';
+import { useReviewScene } from './reviewScene';
+import { loadPreviewLayout, placePreview, storePreviewLayout } from './previewLayout';
 import { leftToRightLayout, projectGraph, type GraphProjection } from './projectGraph';
 import { containsRichMedia } from './commands';
 import { useGraphEdits } from './useGraphEdits';
@@ -72,7 +74,7 @@ export function GraphWorkspace({ user, onLogout }: { user?: string; onLogout?: (
   const graphEditRequest = useRef<{ key: string; id: string } | null>(null);
   const [studioPreview, setStudioPreview] = useState<{ graphId: string; operations: StudioOperation[] } | null>(null);
   const previewStudio = useCallback((id: string, operations: StudioOperation[]) => {
-    setStudioPreview(operations.length ? { graphId: id, operations } : null);
+    setStudioPreview({ graphId: id, operations });
   }, []);
   const appliedStudio = useCallback(() => setReloadKey(value => value + 1), []);
   const [loadingList, setLoadingList] = useState(true);
@@ -129,7 +131,7 @@ export function GraphWorkspace({ user, onLogout }: { user?: string; onLogout?: (
   const [documentTask, setDocumentTask] = useState<TaskSnapshot | null>(null);
   const openedDocumentChangeSet = useRef<string | null>(null);
   const projectionCache = useRef<GraphProjection | null>(null);
-  const layoutMemory = useRef<Map<string, { x: number; y: number }>>(new Map());
+  const cachedLayout = useMemo(() => loadPreviewLayout(graphId), [graphId]);
   const projectionInputCache = useRef<{ concepts: readonly Concept[]; relations: readonly Relation[];
     collapsedIds: ReadonlySet<string>; focusId: string | null; filterIds: ReadonlySet<string> | null } | null>(null);
   const edit = useGraphEdits(graphId, reloadKey);
@@ -138,6 +140,9 @@ export function GraphWorkspace({ user, onLogout }: { user?: string; onLogout?: (
   const canUndoEdit = edit.canUndo;
   const canRedoEdit = edit.canRedo;
   const snapshot = edit.snapshot;
+  const {layoutMemory, scene, historyEdges, showHistory, toggleHistory} = useReviewScene(
+    graphId, edit.confirmed, cachedLayout);
+  const projectedLayout = useRef(layoutMemory);
   const enqueueEdit = edit.enqueue;
   const snapshotRef = useRef(snapshot);
   const collapsedIdsRef = useRef(collapsedIds);
@@ -268,7 +273,6 @@ export function GraphWorkspace({ user, onLogout }: { user?: string; onLogout?: (
     setSearch('');
     setCollapsedIds(new Set());
     projectionCache.current = null;
-    layoutMemory.current = new Map();
     closeReviewMode();
     setHistoryMode(false);
     setHistorySnapshot(null);
@@ -569,7 +573,7 @@ export function GraphWorkspace({ user, onLogout }: { user?: string; onLogout?: (
     if (!snapshot) { projectionCache.current = null; projectionInputCache.current = null; return null; }
     const previous = projectionCache.current;
     const priorInput = projectionInputCache.current;
-    if (previous && priorInput && priorInput.concepts === snapshot.concepts
+    if (projectedLayout.current === layoutMemory && previous && priorInput && priorInput.concepts === snapshot.concepts
       && priorInput.relations === snapshot.relations && priorInput.collapsedIds === collapsedIds
       && priorInput.focusId === focusId && priorInput.filterIds === filterConceptIds) {
       const saved = new Map(snapshot.positions.map(position => [position.conceptId, position]));
@@ -581,13 +585,14 @@ export function GraphWorkspace({ user, onLogout }: { user?: string; onLogout?: (
       projectionCache.current = next;
       return next;
     }
+    projectedLayout.current = layoutMemory;
     const next = projectGraph(snapshot, {
       collapsedConceptIds: collapsedIds, focusConceptId: focusId, filterConceptIds, editable: edit.writer,
       onToggleCollapse: toggleCollapse,
       onSelectRelation: selectProjectedRelation,
-      priorPositions: layoutMemory.current,
+      priorPositions: layoutMemory,
     });
-    for (const node of next.nodes) layoutMemory.current.set(node.id, node.position);
+    for (const node of next.nodes) layoutMemory.set(node.id, node.position);
     if (previous) {
       const priorNodes = new Map(previous.nodes.map(node => [node.id, node]));
       const priorEdges = new Map(previous.edges.map(edge => [edge.id, edge]));
@@ -611,7 +616,7 @@ export function GraphWorkspace({ user, onLogout }: { user?: string; onLogout?: (
     projectionInputCache.current = { concepts: snapshot.concepts, relations: snapshot.relations,
       collapsedIds, focusId, filterIds: filterConceptIds };
     return next;
-  }, [snapshot, collapsedIds, focusId, filterConceptIds, edit.writer, toggleCollapse, selectProjectedRelation]);
+  }, [snapshot, collapsedIds, focusId, filterConceptIds, edit.writer, toggleCollapse, selectProjectedRelation, layoutMemory]);
 
   const displayedProjection = useMemo(() => snapshot && projection
     ? projectChangeSet(snapshot, projection, reviewMode ? changeSet : null) : null,
@@ -1186,11 +1191,21 @@ export function GraphWorkspace({ user, onLogout }: { user?: string; onLogout?: (
     edge.selected === (edge.id === selectedRelationId && !historyMode) ? edge
       : { ...edge, selected: edge.id === selectedRelationId && !historyMode }),
   [historicProjection, displayedProjection, selectedRelationId, historyMode]);
-  const previewOperations = studioPreview && studioPreview.graphId === graphId && !historyMode && !reviewMode
-    ? studioPreview.operations : null;
+  const previewOperations = useMemo(() => {
+    if (historyMode || reviewMode) return null;
+    const live = studioPreview?.graphId === graphId ? studioPreview?.operations : undefined;
+    const ops = live ?? scene?.branches.flatMap(b => b.operations) ?? [];
+    const combined = showHistory ? [...ops, ...historyEdges] : ops;
+    return combined.length ? combined : null;
+  }, [historyMode, reviewMode, studioPreview, graphId, scene, showHistory, historyEdges]);
   // Share one projection between the editable canvas and the read-only chat window.
   const { nodes: viewNodes, edges: viewEdges } = useMemo(() => {
-    if (!previewOperations) return { nodes: canvasNodes, edges: canvasEdges };
+    const reviewed = new Set(scene?.last?.operations.map(op => op.id));
+    const baseEdges = canvasEdges.map(edge => reviewed.has(edge.id) ? {
+      ...edge, type: 'default', style: {stroke:'#398b80'},
+      markerEnd: {type: MarkerType.ArrowClosed, color:'#398b80'},
+    } : edge);
+    if (!previewOperations) return { nodes: canvasNodes, edges: baseEdges };
     const canvasNodeIds = new Set(canvasNodes.map(node => node.id));
     const canvasEdgeIds = new Set(canvasEdges.map(edge => edge.id));
     const previewOrigin = canvasNodes.reduce((max, node) =>
@@ -1212,7 +1227,7 @@ export function GraphWorkspace({ user, onLogout }: { user?: string; onLogout?: (
       ? [[op.id, op.entity_id] as const] : []));
     for(const [id,target] of aliases) boundEntities.set(id,target);
     const visible = new Set([...canvasNodeIds,...candidates.map(o=>o.id)]);
-    const drawn = new Set<string>();
+    const drawn = new Set(canvasEdges.map(edge => JSON.stringify([edge.source,edge.target,edge.label])));
     const studioEdges: Edge[] = previewOperations.flatMap(op =>
       (op.kind === 'CREATE_RELATION' || op.kind === 'RESTORE_RELATION') && !canvasEdgeIds.has(op.id)
       && !canvasEdgeIds.has(op.entity_id ?? '') && op.source && op.target ? [{
@@ -1245,11 +1260,12 @@ export function GraphWorkspace({ user, onLogout }: { user?: string; onLogout?: (
     const positions = leftToRightLayout(candidates, studioEdges.map(edge => ({
       sourceConceptId: edge.source, targetConceptId: edge.target,
     })));
+    const placed = placePreview(layoutMemory, canvasNodes, candidates, positions, previewOrigin);
     const studioNodes: Node[] = candidates.map(op => {
-      const point = positions.get(op.id)!;
+      const point = placed.get(op.id)!;
       return {
         id: op.id, type: 'custom', className: 'studio-candidate',
-        position: { x: previewOrigin + point.x, y: point.y },
+        position: point,
         data: { label: op.label, readOnly: true, hasChildren: false, studioCandidate: true,
           assertion: op.kind.endsWith('_ASSERTION') },
         draggable: false, connectable: false, selectable: false,
@@ -1259,11 +1275,17 @@ export function GraphWorkspace({ user, onLogout }: { user?: string; onLogout?: (
       ? { ...node, style: { ...node.style, outline: '2px dashed #a13d36', opacity: .65 } } : node),
       ...studioNodes];
     const ids = new Set(nodes.map(node => node.id));
-    const edges = [...canvasEdges.map(edge => removedEntities.has(edge.id)
+    const edges = [...baseEdges.map(edge => removedEntities.has(edge.id)
       ? { ...edge, data: { ...edge.data, color: '#a13d36' }, style: { ...edge.style, stroke: '#a13d36', strokeDasharray: '5 4' } } : edge),
       ...studioEdges.filter(edge => ids.has(edge.source) && ids.has(edge.target))];
     return { nodes, edges };
-  }, [canvasNodes, canvasEdges, previewOperations]);
+  }, [canvasNodes, canvasEdges, previewOperations, layoutMemory, scene]);
+  useEffect(() => {
+    if (!graphId || snapshot?.graph.id !== graphId || !previewOperations) return;
+    for (const node of viewNodes) layoutMemory.set(node.id, node.position);
+    for (const [id,point] of layoutMemory) cachedLayout.set(id, point);
+    storePreviewLayout(graphId, layoutMemory);
+  }, [graphId, snapshot?.graph.id, previewOperations, viewNodes, layoutMemory, cachedLayout]);
 
   return <div className="v1-workspace" data-drawer={drawer} onKeyDown={event => {
     if (event.key === 'Escape') setDrawer(null);
@@ -1384,6 +1406,7 @@ export function GraphWorkspace({ user, onLogout }: { user?: string; onLogout?: (
     <main className="v1-canvas">
       {(error || edit.error) && <div className="v1-alert" role="alert">{error || edit.error}
         {!!edit.pending.length && <button type="button" onClick={edit.retry}>核对服务端并重试</button>}
+        {edit.brokenLink && edit.writer && <button type="button" onClick={() => void edit.discardConflict()}>放弃失效连线</button>}
         {edit.status === 'conflict' && <button type="button" onClick={() => void edit.discardConflict()}>
           放弃本地冲突操作并重新读取
         </button>}
@@ -1420,6 +1443,7 @@ export function GraphWorkspace({ user, onLogout }: { user?: string; onLogout?: (
       </div>}
       {snapshot && projection && displayedProjection && <>
         <div className="v1-canvas-summary">{historyMode && historySnapshot ? `历史只读 V${historyRevision} · ` : ''}完整知识：{historicProjection?.totalConcepts ?? projection.totalConcepts} 个概念、{historicProjection?.totalRelations ?? projection.totalRelations} 条关系 · 当前可见：{historicProjection?.nodes.length ?? projection.nodes.length} 个概念、{historicProjection?.edges.length ?? projection.edges.length} 条关系
+          {!historyMode && !reviewMode && historyEdges.length > 0 && <button className="review-overlay" onClick={toggleHistory}>{showHistory ? "隐藏" : "显示"}上次未应用的 {historyEdges.length} 条关系</button>}
           {reviewMode && changeSet && ` · 候选预览：${displayedProjection.candidateNodeIds.size} 节点、${displayedProjection.candidateEdgeIds.size} 关系`}</div>
         <ReactFlow key={snapshot.graph.id}
           nodes={viewNodes} edges={viewEdges}
@@ -1440,11 +1464,17 @@ export function GraphWorkspace({ user, onLogout }: { user?: string; onLogout?: (
           </div>}
       </>}
       {import.meta.env.VITE_STUDIO_PYTHON === '1' && graphId
-        && <StudioChat formal={snapshot?.concepts ?? []} key={`${graphId}:${historyTarget?.task_id ?? ''}`} graphId={graphId} initialTarget={historyTarget}
-          knowledgeRevision={edit.confirmed?.graph.id === graphId ? edit.confirmed.graph.knowledgeRevision : undefined}
-          canApply={snapshot?.graph.id === graphId && edit.writer && edit.status === 'saved'
-            && !edit.pending.length && !dirtyProperties
-            && !historyMode && !reviewMode}
+        && <StudioChat sceneReady={!!scene} reviewed={!!scene?.last} historyControl={historyEdges.length > 0 && <button className="review-overlay" onClick={toggleHistory}>{showHistory ? "隐藏" : "显示"}上次未应用的 {historyEdges.length} 条关系</button>} formal={snapshot?.concepts ?? []} key={`${graphId}:${historyTarget?.task_id ?? ''}`} graphId={graphId} initialTarget={historyTarget}
+          knowledgeRevision={edit.status !== 'loading' && edit.confirmed?.graph.id === graphId ? edit.confirmed.graph.knowledgeRevision : undefined}
+          applyBlock={edit.status === 'failed' || edit.status === 'conflict' ? <div role="alert">
+            <p>{edit.brokenLink ? '有一条本地连线未保存，端点概念不存在。' : edit.error || '请返回图谱处理未保存的修改。'}</p>
+            {edit.writer && !!edit.pending.length && <button onClick={edit.retry}>重试保存</button>}
+            {edit.writer && edit.brokenLink && <button onClick={() => void edit.discardConflict()}>放弃失效连线</button>}
+          </div> : snapshot?.graph.id !== graphId || edit.status === 'loading' ? <p>正在读取图谱…</p>
+            : !edit.writer ? <p>{edit.error || '当前图谱只读，请在可编辑的标签页审核。'}</p>
+            : edit.pending.length || edit.status !== 'saved' ? <p>正在保存图谱修改，保存后即可应用。</p>
+            : dirtyProperties ? <p>请返回图谱保存正在编辑的属性。</p>
+            : historyMode || reviewMode ? <p>请先返回图谱退出历史或候选预览。</p> : null}
           onPreview={previewStudio} onApplied={appliedStudio} nodes={viewNodes} edges={viewEdges} />}
     </main>
 

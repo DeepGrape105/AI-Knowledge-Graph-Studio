@@ -8,7 +8,7 @@ import { getAuthToken } from '../auth';
 import { MaterialPicker, SourceComparison, type Material } from './StudioMaterials';
 import { studioApi as api, StudioError } from './studioApi';
 import { StudioAssertionHistory, type AssertionSnapshot } from './StudioAssertionHistory';
-import { reviewExecution, type Decision } from './studioReviewState';
+import { reviewExecution, reviewSubmission, type Decision } from './studioReviewState';
 import type { StudioRestoreTarget } from './historyTypes';
 import { parseTaskFrames } from './taskEvents';
 import './studioChat.css';
@@ -72,7 +72,7 @@ interface Task {
   snapshot_hash: string | null;
   operations: StudioOperation[] | null;
 }
-interface Branch {task_id:string;revision:number;operations:StudioOperation[]}
+interface Branch {base_knowledge_revision:number;task_id:string;revision:number;operations:StudioOperation[]}
 interface ChatState { network?:Branch[]; knowledge_revision: number; messages: ChatMessage[]; tasks: Task[]; cursor: string }
 type Mode = 'AUTO' | 'STEER' | 'RESTART' | 'DEFER';
 const intentLabel: Record<string, string> = {
@@ -133,13 +133,14 @@ function AssertionPreview({ operation, byId }: { operation: StudioOperation; byI
   </div>;
 }
 
-function Review({ onRemove, url, task, canApply, onApplied, onLocate, showSources, onCollapse, onPreview, stale, onStale, refresh }: {
+function Review({ holdPreview, onRemove, url, task, applyBlock, onApplied, onLocate, showSources, onCollapse, onPreview, stale, onStale, refresh }: {
+  holdPreview: (revision: number | null) => void;
   onRemove?:(e:FormEvent,o:StudioOperation)=>void;
   stale: boolean; onStale: () => void; refresh: () => Promise<void>;
   onPreview: (operations: StudioOperation[]) => void;
   onCollapse: () => void;
   showSources: boolean;
-  url: string; task: Task; canApply: boolean; onApplied: () => void; onLocate: () => void;
+  url: string; task: Task; applyBlock: React.ReactNode; onApplied: (revision:number) => void; onLocate: () => void;
 }) {
   const operations = task.operations ?? [];
   const byId = new Map(operations.map(operation => [operation.id, operation]));
@@ -147,17 +148,21 @@ function Review({ onRemove, url, task, canApply, onApplied, onLocate, showSource
   const [decisions, setDecisions] = useState<Record<string, Decision>>({});
   useEffect(() => {
     if (stale) { onPreview([]); return; }
+    // Keep the whole draft visible until review starts, then show the actual write set.
+    if (Object.keys(decisions).length) {
+      const result = reviewSubmission(task.operations ?? [], decisions);
+      onPreview((task.operations ?? []).filter(op => result.decisions[op.id] === 'APPROVED'));
+      return;
+    }
     onPreview((task.operations ?? []).filter(operation => {
       const { status } = reviewExecution(operation, decisions);
       return status === 'WAITING' || status === 'READY';
     }));
     return () => onPreview([]);
   }, [task.operations, decisions, onPreview, stale]);
-  const [batch, setBatch] = useState(false);
   const [more, setMore] = useState(false);
   const [undo, setUndo] = useState<Record<string, Decision> | null>(null);
   const list = useRef<HTMLUListElement>(null);
-  const [selected, setSelected] = useState<Set<string>>(new Set());
   const [category, setCategory] = useState<ReviewCategory>('ALL');
   const [page, setPage] = useState(1);
   const [error, setError] = useState('');
@@ -167,13 +172,12 @@ function Review({ onRemove, url, task, canApply, onApplied, onLocate, showSource
   const filtered = category === 'ALL' ? operations : operations.filter(op => op.kind.endsWith(`_${category}`));
   const pageCount = Math.max(1, Math.ceil(filtered.length / REVIEW_PAGE_SIZE));
   const visible = filtered.slice((page - 1) * REVIEW_PAGE_SIZE, page * REVIEW_PAGE_SIZE);
-  const statuses = new Map(operations.map(operation => [operation.id, reviewExecution(operation, decisions)]));
-  const blockedApproved = operations.filter(operation => decisions[operation.id] === 'APPROVED'
-    && statuses.get(operation.id)?.status === 'BLOCKED').length;
+  const submission = reviewSubmission(operations, decisions);
+  const statuses = new Map(operations.map(op => [op.id,
+    submission.blocked.get(op.id) ?? reviewExecution(op, decisions)]));
   const pending = operations.filter(op => !decisions[op.id]);
   const pendingInFilter = filtered.filter(op => !decisions[op.id]);
   const approved = operations.filter(op => decisions[op.id] === 'APPROVED');
-  const rejectedCount = operations.length - pending.length - approved.length;
   const choose = (ids: Iterable<string>, decision: Decision, toggle = false) => {
     const next = { ...decisions };
     let skipped = 0;
@@ -194,7 +198,6 @@ function Review({ onRemove, url, task, canApply, onApplied, onLocate, showSource
   const jump = (id: string) => {
     const index = operations.findIndex(op => op.id === id);
     if (index < 0) return;
-    if (category !== 'ALL') setSelected(new Set());
     setCategory('ALL');
     setPage(Math.floor(index / REVIEW_PAGE_SIZE) + 1);
     requestAnimationFrame(() => {
@@ -204,28 +207,22 @@ function Review({ onRemove, url, task, canApply, onApplied, onLocate, showSource
     });
   };
   useEffect(() => { list.current?.scrollTo(0, 0); }, [category, page]);
-  const select = (ids: string[], checked: boolean) => setSelected(previous => {
-    const next = new Set(previous);
-    for (const id of ids) {
-      if (checked) next.add(id);
-      else next.delete(id);
-    }
-    return next;
-  });
-  const ready = !stale && canApply && operations.length > 0 && !pending.length && !blockedApproved && !busy && !completed;
+  const ready = !stale && !applyBlock && (submission.count > 0 || submission.rejectAll) && !busy && !completed;
   const apply = async () => {
     if (!task.change_set_id || !task.snapshot_hash || !ready) return;
-    const snapshot = JSON.stringify(decisions);
+    if (submission.count && task.base_knowledge_revision != null) holdPreview(task.base_knowledge_revision + 1);
+    const snapshot = JSON.stringify(submission.decisions);
     if (lastRequest.current?.snapshot !== snapshot) lastRequest.current = { snapshot, id: crypto.randomUUID() };
     setBusy(true);
     setError('');
     try {
-      await api(`${url}/changesets/${task.change_set_id}/finalize`, {
-        body: { request_id: lastRequest.current.id, snapshot_hash: task.snapshot_hash, decisions },
+      const receipt = await api<{knowledge_revision:number}>(`${url}/changesets/${task.change_set_id}/finalize`, {
+        body: { request_id: lastRequest.current.id, snapshot_hash: task.snapshot_hash, decisions: submission.decisions },
       });
       setCompleted(true);
-      onApplied();
+      onApplied(receipt.knowledge_revision);
     } catch (reason) {
+      holdPreview(null);
       if (reason instanceof StudioError && reason.code === 'STALE_KNOWLEDGE') {
         onStale();
         void refresh().catch(() => {});
@@ -253,7 +250,7 @@ function Review({ onRemove, url, task, canApply, onApplied, onLocate, showSource
   const categories = Object.entries(reviewCategories).map(([value, text]) => ({
     value, text, count: value === 'ALL' ? operations.length : operations.filter(op => op.kind.endsWith('_' + value)).length,
   })).filter(item => item.count);
-  const allVisibleSelected = visible.length > 0 && visible.every(op => selected.has(op.id));
+  const allVisibleSelected = visible.length > 0 && visible.every(op => decisions[op.id] === 'APPROVED');
   return <aside className="studio-review review-panel" data-stale={stale} aria-label="AI 候选审核">
     <header>
       <h2>候选审核 <small>第 {task.revision} 版</small></h2>
@@ -272,31 +269,23 @@ function Review({ onRemove, url, task, canApply, onApplied, onLocate, showSource
     <fieldset disabled={busy || completed || stale}>
       <div className="review-tools">
         {categories.length > 2 && <select aria-label="候选操作类型" value={category} onChange={event => {
-          setCategory(event.target.value as ReviewCategory); setPage(1); setSelected(new Set());
+          setCategory(event.target.value as ReviewCategory); setPage(1);
         }}>
           {categories.map(({value, text, count}) => <option key={value} value={value}>{text} ({count})</option>)}
         </select>}
-        {!batch && pendingInFilter.length > 0 && filtered.length > 1 &&
+        {pendingInFilter.length > 0 && filtered.length > 1 &&
           <button className="review-all" onClick={() => choose(pendingInFilter.map(op => op.id), 'APPROVED')}>
             {category !== 'ALL' ? '批准本类待审' : pending.length === operations.length ? '全部批准' : '批准剩余'}
           </button>}
-        {operations.length > 1 && <button aria-pressed={batch} onClick={() => {
-          setBatch(!batch); setSelected(new Set());
-        }}>{batch ? '退出批量' : '批量操作'}</button>}
+        {approved.length > 0 && <button onClick={() => {
+          setUndo(decisions); setDecisions({}); setError('');
+        }}>清空选择</button>}
+        {category === 'ALL' && <button onClick={() => choose(operations.map(op => op.id), 'REJECTED')}>全部拒绝</button>}
       </div>
-      {batch && <div className="review-batch">
-        <button onClick={() => select(visible.map(op => op.id), !allVisibleSelected)}>
+      {pageCount > 1 && <div className="review-batch">
+        <button onClick={() => choose(visible.map(op => op.id), 'APPROVED', allVisibleSelected)}>
           {allVisibleSelected ? '取消本页选择' : '选中本页'}
         </button>
-        {selected.size ? <>
-          <button onClick={() => choose(selected, 'APPROVED')}>批准所选</button>
-          <button onClick={() => choose(selected, 'REJECTED')}>拒绝所选</button>
-          <button onClick={() => setSelected(new Set())}>清空选择</button>
-          <span className="studio-review-count">已选 {selected.size} 项</span>
-        </> : category === 'ALL' && <>
-          <button onClick={() => choose(operations.map(op => op.id), 'APPROVED')}>全部批准</button>
-          <button onClick={() => choose(operations.map(op => op.id), 'REJECTED')}>全部拒绝</button>
-        </>}
       </div>}
       <ul ref={list}>
         {visible.map(operation => {
@@ -319,8 +308,8 @@ function Review({ onRemove, url, task, canApply, onApplied, onLocate, showSource
           const decision = decisions[operation.id];
           return <li key={operation.id} tabIndex={-1} data-execution={status?.status} data-action={action}>
             <div className="review-item">
-              {batch && <input type="checkbox" aria-label={`选择 ${name}`} checked={selected.has(operation.id)}
-                onChange={event => select([operation.id], event.target.checked)} />}
+              <input type="checkbox" aria-label={`选择 ${name}`} checked={decision === 'APPROVED'}
+                disabled={invalidLabel} onChange={() => choose([operation.id], 'APPROVED', true)} />
               <div>
                 <small>{action} · {type}{relation && operation.category && ` · ${relationTypes[operation.category] ?? operation.category}`}</small>
                 <strong>{endpoints ? `${source} → ${predicate} → ${target}` : operation.label}</strong>
@@ -366,15 +355,14 @@ function Review({ onRemove, url, task, canApply, onApplied, onLocate, showSource
       </nav>}
       {!stale && <footer>
         <div className="review-summary" role="status">
-          {blocked ? <button onClick={() => jump(blocked.id)}>{blockedApproved} 项冲突 · 查看</button>
-            : pending.length ? <button onClick={() => jump(pending[0].id)}>还有 {pending.length} 项待审核</button>
-            : <span>批准 {approved.length} 项 · 拒绝 {rejectedCount} 项</span>}
+          <span className="studio-review-count">已选 {approved.length} 项 · 将应用 {submission.count} 项</span>
+          {blocked && <button onClick={() => jump(blocked.id)}>{submission.blocked.size} 项冲突将跳过 · 查看</button>}
           {undo && <button aria-label="撤销上一步审核" onClick={() => { setDecisions(undo); setUndo(null); setError(''); }}><Undo2 size={14}/>撤销</button>}
         </div>
-        {!canApply && !pending.length && <p>请先返回图谱，确认已保存且可编辑。</p>}
+        {applyBlock || (!submission.rejectAll && <p>本轮将跳过 {operations.length - submission.count} 项。提交后本轮审核结束，其他话题保留为候选。</p>)}
         {error && <p role="alert">{error}</p>}
         <button className="kn-primary ai-apply" onClick={() => void apply()} disabled={!ready}>
-          {busy ? '正在应用…' : completed ? '已完成审核' : !pending.length && !approved.length ? '结束审核，不写入图谱' : '应用审核结果'}
+          {busy ? '正在应用…' : completed ? '已完成审核' : submission.rejectAll ? '结束审核，不写入图谱' : '应用审核结果'}
         </button>
       </footer>}
     </fieldset>
@@ -387,12 +375,13 @@ function Review({ onRemove, url, task, canApply, onApplied, onLocate, showSource
   </aside>;
 }
 
-function Conversation({ nodeRef, clearNode, url, graphUrl, open, canApply, onApplied, onPreview, onLocate, initialTask, knowledgeRevision, onStaleChange }: {
+function Conversation({ holdPreview, nodeRef, clearNode, url, graphUrl, open, applyBlock, onApplied, onPreview, onLocate, initialTask, knowledgeRevision, onStaleChange }: {
   nodeRef?: {id:string;label:string;version?:number};
   clearNode: () => void;
+  holdPreview: (revision: number | null) => void;
   onStaleChange: (stale: boolean) => void;
   knowledgeRevision?: number;
-  url: string; graphUrl: string; open: boolean; canApply: boolean; onApplied: () => void;
+  url: string; graphUrl: string; open: boolean; applyBlock: React.ReactNode; onApplied: () => void;
   onPreview: (operations: StudioOperation[]) => void; onLocate: () => void;
   initialTask?: string;
 }) {
@@ -458,22 +447,24 @@ function Conversation({ nodeRef, clearNode, url, graphUrl, open, canApply, onApp
   }, [stale, onStaleChange]);
   const reloaded = useRef(-1);
   useEffect(() => {
-    if (open && canApply && knowledgeRevision != null && knowledgeRevision < latestRevision &&
+    if (open && !applyBlock && knowledgeRevision != null && knowledgeRevision < latestRevision &&
         reloaded.current < latestRevision) {
       reloaded.current = latestRevision;
       onApplied();
     }
-  }, [open, canApply, knowledgeRevision, latestRevision, onApplied]);
-  const siblings = useMemo(() => state && state.knowledge_revision >= latestRevision
-    ? (state.network ?? []).filter(branch=>branch.task_id!==taskId || task?.status!=='REVIEW').flatMap(branch=>branch.operations)
-    : [], [state?.network, state?.knowledge_revision, latestRevision, taskId, task?.status]);
+  }, [open, applyBlock, knowledgeRevision, latestRevision, onApplied]);
+  // Older snapshots remain visual context only. The server still checks every write.
+  const olderBranches = state?.network?.filter(b => b.base_knowledge_revision < latestRevision) ?? [];
+  const siblings = useMemo(() => state
+    ? (state.network ?? []).filter(branch=>branch.task_id!==taskId || task?.status!=='REVIEW' || stale).flatMap(branch=>branch.operations)
+    : [], [state?.network, stale, taskId, task?.status]);
   const renderNetwork = useCallback((operations:StudioOperation[])=>{
     onPreview([...operations,...siblings]);
   },[onPreview,siblings]);
   useEffect(()=>{
-    if(task?.status!=='REVIEW') renderNetwork(task?.status==='FINALIZED'?[]:task?.operations??[]);
+    if(state && task?.status!=='REVIEW') renderNetwork(task?.status==='FINALIZED'?[]:task?.operations??[]);
     return ()=>onPreview([]);
-  },[task?.status,task?.operations,renderNetwork,onPreview]);
+  },[!!state,task?.status,task?.operations,renderNetwork,onPreview]);
   useEffect(()=>()=>onPreview([]),[onPreview]);
 
   useEffect(() => {
@@ -547,7 +538,6 @@ function Conversation({ nodeRef, clearNode, url, graphUrl, open, canApply, onApp
                   }));
                 }
                 else if (frame.event !== 'step') await refresh.current();
-                if (frame.event === 'finalized') onApplied();
                 cursor = String(frame.id);
               }
             }
@@ -563,7 +553,7 @@ function Conversation({ nodeRef, clearNode, url, graphUrl, open, canApply, onApp
     };
     void watch();
     return () => controller.abort();
-  }, [url, onApplied]);
+  }, [url]);
 
   function chooseTopic(id:string) {
     setSelection(id);setMode('AUTO');setPinned(false);setPicker(false);setVersion(undefined);
@@ -583,14 +573,14 @@ function Conversation({ nodeRef, clearNode, url, graphUrl, open, canApply, onApp
     const owner=state?.tasks.find(t=>t.operations?.some(o=>o.id===nodeRef.id));
     const op=owner?.operations?.find(o=>o.id===nodeRef.id && o.kind==='CREATE_CONCEPT');
     if(!busy && !attachment && !version){
-      if(op && owner){
+      if(nodeRef.version!=null) pin({id:nodeRef.id,label:nodeRef.label,kind:'formal',version:nodeRef.version});
+      else if(op && owner && !olderBranches.some(b=>b.task_id===owner.id)){
         if(owner.id!==taskId){setSelection(owner.id);setRefs([]);setPinned(false);clearPending()}
         pin({id:op.id,label:op.label,kind:'candidate',task_id:owner.id,version:owner.revision});
       }
       else if(state?.network?.some(b=>b.operations.some(o=>o.id===nodeRef.id && o.kind==='CREATE_CONCEPT'))){
         setInput(old=>old?old+' '+nodeRef.label:nodeRef.label);setError('');
       }
-      else if(nodeRef.version!=null) pin({id:nodeRef.id,label:nodeRef.label,kind:'formal',version:nodeRef.version});
       else setError('只能引用当前图谱中的概念节点');
     }
     clearNode();composer.current?.focus()
@@ -717,6 +707,7 @@ function Conversation({ nodeRef, clearNode, url, graphUrl, open, canApply, onApp
         follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
       }}>
       <div className="ai-thread">
+      {olderBranches.length > 0 && <p className="topic-warning">{olderBranches.length} 组旧版候选仍以虚线预览，需重新生成后才能应用。</p>}
       {state && !state.messages.length && !task && <div className="ai-empty">
         <Sparkles size={32}/><h2>今天想探索什么？</h2>
         <p>输入一个主题，或上传文档，提取概念与它们之间的关系。</p>
@@ -841,11 +832,15 @@ function Conversation({ nodeRef, clearNode, url, graphUrl, open, canApply, onApp
       </form>
     </main>}
     {task?.status === 'REVIEW' && <div className="ai-review-wrap" data-mobile={mobileReview === task.id}
-      hidden={!open || !reviewing}><Review onRemove={!busy && !version && !input && !refs.length && !quoted.length && !attachment && !pending?(e,o)=>void send(e,undefined,'delete',o):undefined} onCollapse={() => { setCollapsedReview(task.id); setMobileReview(''); }}
+      hidden={!open || !reviewing}><Review holdPreview={holdPreview} onRemove={!busy && !version && !input && !refs.length && !quoted.length && !attachment && !pending?(e,o)=>void send(e,undefined,'delete',o):undefined} onCollapse={() => { setCollapsedReview(task.id); setMobileReview(''); }}
       key={task.change_set_id} url={url} task={task} stale={stale}
       onStale={() => setInvalidated(task.change_set_id)} refresh={() => refresh.current()}
       showSources={open && collapsedReview !== task.id && !historyOpen && connection !== '会话连接不可用'}
-      canApply={canApply} onApplied={() => { void refresh.current().catch(() => {}); onApplied(); }}
+      applyBlock={applyBlock} onApplied={revision => {
+        // The receipt and SSE may arrive in either order. Reload once per revision.
+        setLiveRevision(current => Math.max(current, revision));
+        void refresh.current().catch(() => {});
+      }}
       onPreview={renderNetwork} onLocate={() => { setMobileReview(''); onLocate(); }} /></div>}
     {historyOpen && open && <StudioAssertionHistory graphUrl={graphUrl} chatUrl={url} onClose={() => setHistoryOpen(false)}
       onCreated={id => {
@@ -856,10 +851,11 @@ function Conversation({ nodeRef, clearNode, url, graphUrl, open, canApply, onApp
   </>;
 }
 
-export function StudioChat({ formal, graphId, canApply, onApplied, onPreview, nodes, edges, initialTarget, knowledgeRevision }: ChatGraphData & {
+export function StudioChat({ sceneReady, reviewed, historyControl, formal, graphId, applyBlock, onApplied, onPreview, nodes, edges, initialTarget, knowledgeRevision }: ChatGraphData & {
+  sceneReady:boolean; reviewed:boolean; historyControl?: React.ReactNode;
   formal: {id:string;entityVersion:number}[];
   knowledgeRevision?: number;
-  graphId: string; canApply: boolean; onApplied: () => void;
+  graphId: string; applyBlock: React.ReactNode; onApplied: () => void;
   onPreview: (graphId: string, operations: StudioOperation[]) => void;
   initialTarget?: StudioRestoreTarget;
 }) {
@@ -897,6 +893,26 @@ export function StudioChat({ formal, graphId, canApply, onApplied, onPreview, no
       setError((reason as Error).message);
     } finally { setBusy(false); }
   };
+  // The chat and formal snapshot arrive independently. Don't show a half-refreshed canvas.
+  const [held, setHeld] = useState<(ChatGraphData & {revision:number; chat:string}) | null>(null);
+  const holdPreview = (revision:number | null) => setHeld(revision == null ? null : {revision,chat:chatId,nodes,edges});
+  useEffect(() => {
+    if (!held) return;
+    if (held.chat !== chatId || (sceneReady && knowledgeRevision != null && knowledgeRevision >= held.revision)) {
+      setHeld(null);
+      return;
+    }
+    // A failed reload must not leave the canvas frozen indefinitely.
+    const timeout = window.setTimeout(() => setHeld(null), 15000);
+    return () => window.clearTimeout(timeout);
+  }, [held, knowledgeRevision, chatId, sceneReady]);
+  // A revision event may cause a second snapshot reload after finalize resolves.
+  // Keep the last complete view while the graph hook has no confirmed snapshot.
+  const stableView = useRef<ChatGraphData | null>(null);
+  useEffect(() => {
+    if (knowledgeRevision != null && !held) stableView.current = { nodes, edges };
+  }, [nodes, edges, knowledgeRevision, held]);
+  const retained = held ?? (knowledgeRevision == null ? stableView.current : null);
   const [hasStale, setHasStale] = useState(false);
   const [graphMode, setGraphMode] = useState<'split' | 'expanded' | 'hidden'>('split');
   const [focus, setFocus] = useState(0);
@@ -909,7 +925,7 @@ export function StudioChat({ formal, graphId, canApply, onApplied, onPreview, no
     <button className="kn-chat-toggle kn-primary" aria-label="AI 聊天" data-stale={hasStale} aria-expanded={open} onClick={() => setOpen(true)}>
       <Sparkles size={17}/>AI 聊天{hasStale && <span role="status">候选已过期</span>}
     </button>
-    <dialog ref={dialog} className="studio-chat" data-graph={graphMode} aria-label="AI 聊天" onCancel={() => setOpen(false)}>
+    <dialog ref={dialog} className="studio-chat" data-reviewed={reviewed || !!retained} data-graph={graphMode} aria-label="AI 聊天" onCancel={() => setOpen(false)}>
       <aside className="ai-sessions">
 
         <button className="kn-primary" disabled={busy || !chats} onClick={() => void create()}><Plus size={17}/>新建会话</button>
@@ -925,7 +941,7 @@ export function StudioChat({ formal, graphId, canApply, onApplied, onPreview, no
         {graphMode === 'hidden' && <button className="ai-show-map" onClick={() => setGraphMode('split')}>
           <Network size={16}/>显示图谱</button>}
       </header>
-      {open && graphMode !== 'hidden' && <ChatGraph onReference={chatId?node=>setNodeRef({...node,version:node.candidate?undefined:formal.find(c=>c.id===node.id)?.entityVersion}):undefined} nodes={nodes} edges={edges} focus={focus}
+      {open && graphMode !== 'hidden' && <ChatGraph graphId={graphId} holding={!!retained} historyControl={historyControl} onReference={chatId?node=>setNodeRef({...node,version:node.candidate?undefined:formal.find(c=>c.id===node.id)?.entityVersion}):undefined} nodes={retained?.nodes ?? nodes} edges={retained?.edges ?? edges} focus={focus}
         expanded={graphMode === 'expanded'} onHide={() => setGraphMode('hidden')}
         onExpand={() => setGraphMode(graphMode === 'expanded' ? 'split' : 'expanded')}/>}
       {!chatId && <div className="ai-empty">
@@ -933,7 +949,7 @@ export function StudioChat({ formal, graphId, canApply, onApplied, onPreview, no
         {chats && <><p>和 AI 一起梳理想法，审核后再将内容加入图谱。</p>
           <button className="kn-primary" disabled={busy} onClick={() => void create()}><Plus size={16}/>开始对话</button></>}
       </div>}
-      {chatId && <Conversation nodeRef={nodeRef} clearNode={()=>setNodeRef(undefined)} key={chatId} url={`${url}/${chatId}`} graphUrl={graphUrl} open={open} canApply={canApply}
+      {chatId && <Conversation holdPreview={holdPreview} nodeRef={nodeRef} clearNode={()=>setNodeRef(undefined)} key={chatId} url={`${url}/${chatId}`} graphUrl={graphUrl} open={open} applyBlock={applyBlock}
         knowledgeRevision={knowledgeRevision} onStaleChange={setHasStale} initialTask={chatId === initialTarget?.chat_id ? initialTarget.task_id : undefined}
         onPreview={preview} onApplied={onApplied} onLocate={() => {
           setGraphMode('split'); setFocus(value => value + 1);

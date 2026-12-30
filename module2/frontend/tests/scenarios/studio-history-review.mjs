@@ -24,7 +24,6 @@ export async function runHistoryReview({ page, click, waitFor, send, request, pa
 
   const large = Array.from({ length: 27 }, (_, i) => `# Part ${i}\nUnit ${i} supports storage`).join('\n');
   await attach('bulk-review.md', large, '抽取设备和用途', 45000);
-  await click('批量操作');
   await click('全部拒绝');
   await select('[aria-label="候选操作类型"]', 'RELATION');
   await page("document.querySelector('.studio-review li [data-choice=APPROVED]').click()");
@@ -39,7 +38,6 @@ export async function runHistoryReview({ page, click, waitFor, send, request, pa
   await click('下一页');
   assert.ok(await page("document.querySelector('.studio-review-count').textContent.includes('已选 25')"));
   await page("document.querySelector('.studio-review li input[type=checkbox]').click()");
-  await click('批准所选');
   assert.equal(await page("document.querySelector('.studio-review li [data-choice=APPROVED]').getAttribute('aria-pressed')"), 'true');
   await click('上一页');
   assert.equal(await page("document.querySelector('.studio-review li [data-choice=APPROVED]').getAttribute('aria-pressed')"), 'true');

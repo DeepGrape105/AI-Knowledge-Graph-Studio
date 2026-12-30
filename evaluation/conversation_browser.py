@@ -20,6 +20,9 @@ import tempfile
 # Reuse the project's Chromium transport, bounded waits and login helper.
 source = (ROOT/"evaluation/final/browser.py").read_text(encoding="utf8")
 source = source[:source.index('    title="验收"')]+'''
+    if "--continuity" in sys.argv:
+        from review_continuity import replay_review
+        return await replay_review(js, wait, fill, click)
     await fill("#v1-graph-title","Task11测试")
     await click("创建空图谱")
     await wait("q('.kn-chat-toggle')")
@@ -76,7 +79,7 @@ source = source[:source.index('    title="验收"')]+'''
     await js("const b=q('.ai-send button[type=submit]');b.click();b.click()")
     await wait("!q('.topic-options') && q('.studio-chat textarea').value==='' && has('待审核')")
     await wait("read('/api/graph/v1').then(async g=>{const c='/api/studio/graphs/'+g[0].id+'/chats/'+q('.ai-sessions select').value;const x=await read(c);return x.messages.filter(m=>m.content==='光伏发电').length===2 && x.tasks.length===2 && x.tasks.every(t=>t.status==='REVIEW') && x.knowledge_revision===0})")
-    trace = ROOT/"evaluation/private/replay-relations/calls.json"
+    trace = ROOT/"evaluation/private/0df1301e-8e93-4888-9845-2e926c51587e/calls.json"
     if trace.exists():
         import json as trace_json
         from unittest.mock import patch
@@ -146,10 +149,40 @@ source = source[:source.index('    title="验收"')]+'''
     await wait("!q('.kn-graph-dialog') && !q('.v1-graph-list li') && q('.v1-toolbar-title').textContent==='知识图谱工作台'")
     await wait("read('/api/graph/v1').then(gs=>gs.length===0)")
     print("graph checks passed: rename current/inactive, whitespace, cancel, delete, switch, empty, persistence")
+    await fill("#v1-graph-title","部分审核")
+    await click("创建空图谱")
+    await wait("q('.kn-chat-toggle') && q('.v1-save-status')?.textContent==='已保存'")
+    graph=await js("read('/api/graph/v1').then(a=>a[0].id)")
+    path="/api/graph/v1/"+graph
+    await js("read('/api/auth/me').then(u=>localStorage.setItem('knote_user_'+u.id+'_v1-pending-"+graph+"', JSON.stringify([{operationId:crypto.randomUUID(),expectedRevision:0,command:{kind:'createRelation',relation:{id:crypto.randomUUID(),sourceConceptId:crypto.randomUUID(),targetConceptId:crypto.randomUUID(),category:'OTHER',label:'',entityVersion:0}}}])))")
+    await js("location.reload()")
+    await asyncio.sleep(.45)
+    await wait("document.readyState==='complete' && performance.getEntriesByType('navigation')[0].type==='reload'")
+    await js(helpers+";window.confirm=()=>true")
+    await wait("q('.kn-chat-toggle') || q('.v1-graph-list button')")
+    await js("if(!q('.kn-chat-toggle'))q('.v1-graph-list button').click()")
+    await wait("q('.v1-save-status')?.textContent==='保存失败'")
+    await js("q('.kn-chat-toggle').click()")
+    await click("新建会话")
+    await wait("has('实时连接')")
+    await send("脑暴：音乐")
+    await wait("q('.studio-review .ai-apply') && q('.studio-review').textContent.includes('放弃失效连线')")
+    await click("全部批准")
+    assert await js("q('.studio-review .ai-apply').disabled")
+    await js("q('.studio-review [role=alert] button:last-child').click()")
+    await wait("q('.studio-review .ai-apply')?.disabled===false && q('.v1-save-status')?.textContent==='已保存'")
+    await click("清空选择")
+    await js("q('.studio-review li input[type=checkbox]').click()")
+    await wait("q('.studio-review .ai-apply')?.disabled===false && q('.review-summary').textContent.includes('将应用 1 项')")
+    await click("应用审核结果")
+    await wait("read('"+path+"').then(g=>g.concepts.length===1 && !g.relations.length && g.graph.knowledgeRevision===1)")
+    print("review passed: invalid draft recovery, all checked, one selected, persisted only one concept")
     print("browser checks passed: relation predicate, arrow, node, answer, history, clarification, session switch, reload, attachment guard, double send, DB")
 ''' + source[source.index("async def main(profile)"):source.index("with tempfile.TemporaryDirectory")]
 source=source.replace("b.innerText===t","b.textContent.trim()===t").replace("http://127.0.0.1:13331/", "http://127.0.0.1:{PORT}/").replace('base="http','base=f"http').replace('"--headless=new"', '"--window-size=1360,900","--headless=new"')
 source=source.replace('if await js("Boolean("+expression+")"):', 'if await js("Promise.resolve("+expression+").then(Boolean)"):')
+if "--narrow" in sys.argv:
+    source=source.replace("--window-size=1360,900","--window-size=926,1135")
 exec(source)
 
 

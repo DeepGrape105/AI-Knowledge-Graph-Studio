@@ -23,3 +23,26 @@ export function reviewExecution(operation: ReviewOperation, decisions: Record<st
   return { status: reasons.length ? 'BLOCKED' : decisions[operation.id] === 'APPROVED' ? 'READY' : 'WAITING',
     reasons };
 }
+
+// Finalize expects a complete decision map, including filtered and off-page rows.
+export function reviewSubmission(operations: ReviewOperation[], choices: Record<string, Decision>) {
+  const decisions: Record<string, Decision> = Object.fromEntries(operations.map(({ id }) =>
+    [id, choices[id] === 'APPROVED' ? 'APPROVED' : 'REJECTED']));
+  const blocked = new Map<string, ReturnType<typeof reviewExecution>>();
+  // A skipped restore operation can invalidate another selection transitively.
+  let changed;
+  do {
+    changed = false;
+    for (const op of operations) {
+      if (decisions[op.id] !== 'APPROVED') continue;
+      const result = reviewExecution(op, decisions);
+      if (result.status !== 'BLOCKED') continue;
+      blocked.set(op.id, result);
+      decisions[op.id] = 'REJECTED';
+      changed = true;
+    }
+  } while (changed);
+  const count = Object.values(decisions).filter(v => v === 'APPROVED').length;
+  const rejectAll = operations.length > 0 && operations.every(op => choices[op.id] === 'REJECTED');
+  return { decisions, blocked, count, rejectAll };
+}

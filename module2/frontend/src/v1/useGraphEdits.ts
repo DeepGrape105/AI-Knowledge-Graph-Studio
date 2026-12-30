@@ -7,6 +7,12 @@ import type { GraphSnapshot } from './types';
 import { outboxKey, readOutbox, writeOutbox } from './outbox';
 
 type Status = 'loading' | 'saved' | 'pending' | 'saving' | 'failed' | 'conflict' | 'readonly';
+function missingEndpoint(snapshot: GraphSnapshot, command: EditCommand) {
+  if (command.kind !== 'createRelation') return false;
+  const { sourceConceptId, targetConceptId } = command.relation;
+  return [sourceConceptId, targetConceptId].some(id => !snapshot.concepts.some(c => c.id === id));
+}
+
 interface HistoryEntry { forward: EditCommand; inverse: EditCommand; cancelled?: boolean }
 const pendingKey = (graphId: string) => privateStorageKey(`v1-pending-${graphId}`);
 
@@ -237,6 +243,10 @@ export function useGraphEdits(graphId: string | null, reloadKey: number) {
   const enqueue = useCallback((command: EditCommand, record = true, priorNote = '') => {
     if (!graphId || !confirmedRef.current || draftReadErrorRef.current || !writerRef.current) return false;
     const current = pendingRef.current.reduce((state, item) => applyCommand(state, item.command), confirmedRef.current);
+    if (missingEndpoint(current, command)) {
+      setError('请先将连线两端的概念应用到正式图谱，再进行连线。');
+      return false;
+    }
     const inverse = inverseCommand(current, command, priorNote);
     const coalesced = record && undoRef.current.at(-1)?.forward === pendingRef.current.at(-1)?.command
       ? coalesceUnsentMove(pendingRef.current, command) : null;
@@ -344,13 +354,23 @@ export function useGraphEdits(graphId: string | null, reloadKey: number) {
     }
   }, [writer, graphId, confirmed, retry]);
 
+  const brokenLink = status === 'failed' && confirmed && !draftReadErrorRef.current &&
+    pending.length === 1 && missingEndpoint(confirmed, pending[0].command) ? pending[0] : null;
   const discardConflict = useCallback(async () => {
-    if (!graphId || !writerRef.current || status !== 'conflict' || runningRef.current === sessionRef.current) return;
-    if (!window.confirm('放弃此图谱全部未同步操作并重新读取服务端？本机草稿将被清除。')) return;
+    if (!graphId || !writerRef.current || (!brokenLink && status !== 'conflict') ||
+        runningRef.current === sessionRef.current || draftReadErrorRef.current) return;
+    const queue = pendingRef.current;
+    if (brokenLink && (queue.length !== 1 || queue[0] !== brokenLink)) return;
+    if (!window.confirm(brokenLink ? '放弃这条未保存的连线并重新读取图谱？候选审核的勾选会保留。'
+      : '放弃此图谱全部未同步操作并重新读取服务端？本机草稿将被清除。')) return;
     const session = sessionRef.current;
     try {
       const fresh = await graphV1Api.load(graphId);
       if (session !== sessionRef.current || fresh.graph.id !== graphId) return;
+      if (queue !== pendingRef.current || !writerRef.current || runningRef.current === session) return;
+      if (brokenLink && !missingEndpoint(fresh, brokenLink.command)) {
+        setError('连线端点已恢复，请重试保存。'); return;
+      }
       if (!setQueue(graphId, [], 'ack')) return;
       await persist(graphId, [], fresh);
       confirmedRef.current = fresh; setConfirmed(fresh);
@@ -359,9 +379,9 @@ export function useGraphEdits(graphId: string | null, reloadKey: number) {
     } catch (reason) { if (session === sessionRef.current) {
       setStatus('failed'); setError(`冲突草稿未能安全清理：${getApiErrorMessage(reason)}`);
     } }
-  }, [graphId, status, persist, setQueue]);
+  }, [graphId, status, persist, setQueue, brokenLink]);
 
-  return { snapshot: draft, confirmed, pending, status, error, writer, enqueue, undo, redo, retry, discardConflict,
+  return { snapshot: draft, confirmed, pending, status, error, writer, enqueue, undo, redo, retry, discardConflict, brokenLink,
     canUndo: undoRef.current.length > 0 && runningRef.current !== sessionRef.current &&
       !(pendingRef.current.at(-1)?.command === undoRef.current.at(-1)?.forward && pendingRef.current.at(-1)?.attempted),
     canRedo: redoRef.current.length > 0 && runningRef.current !== sessionRef.current };

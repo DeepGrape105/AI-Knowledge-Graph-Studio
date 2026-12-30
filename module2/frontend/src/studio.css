@@ -321,3 +321,14 @@ dialog.studio-chat {
 .kn-graph-dialog [role=alert] { color:#af3022 }
 .v1-workspace .kn-graph-dialog button.kn-delete-confirm { background:#b83226 }
 .v1-workspace .kn-graph-dialog button.kn-delete-confirm:enabled:hover { background:#9e251b }
+
+/* Closing review gives the extra column to chat. Keep the graph's original bounds. */
+@media (min-width:1100px) {
+  dialog.studio-chat[data-reviewed=true][data-graph=split] {
+    grid-template-columns:minmax(0,calc(62% - clamp(320px,26vw,430px))) minmax(390px,1fr) auto;
+  }
+}
+.ai-graph header button.review-overlay { font-size:12px; max-width:150px; line-height:1.35 }
+@media (max-width:1250px) {
+  .ai-graph header:has(.review-overlay) small { display:none }
+}

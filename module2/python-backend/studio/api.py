@@ -49,6 +49,28 @@ async def references(request: Request, graph_id: UUID, chat_id: UUID, candidate_
                             headers={"Cache-Control":"no-store"})
 
 
+@router.get("/review-scene")
+async def review_scene(request: Request, graph_id: UUID, owner: Owner):
+    """Read-only projection metadata. Never included in planner or finalize inputs."""
+    from .network import preview, proposals
+    async with request.app.state.sessions.begin() as db:
+        current = await graph(db, graph_id, owner)
+        rev = current["knowledge_revision"]
+        branches = preview(await proposals(db, graph_id, owner, rev, display=True))
+        receipt = await rows(db, """SELECT t.id AS task_id,c.revision,c.base_knowledge_revision,
+                c.operations,r.decisions
+            FROM studio_finalize_receipt r JOIN studio_change_set c ON c.id=r.change_set_id
+            JOIN studio_agent_task t ON t.id=c.task_id JOIN studio_chat s ON s.id=t.chat_id
+            WHERE s.graph_id=:g AND s.owner_user_id=:owner AND t.intent!='RESTORE'
+              AND r.result_knowledge_revision=:rev AND c.base_knowledge_revision=:rev-1
+            ORDER BY r.created_at DESC LIMIT 1""", g=graph_id, owner=owner, rev=rev)
+        last = preview(receipt)[0] if receipt else None
+        if last:
+            last["skipped"] = [k for k,v in receipt[0]["decisions"].items() if v == "REJECTED"]
+        return JSONResponse(jsonable_encoder(dict(revision=rev, branches=branches, last=last)),
+                            headers={"Cache-Control":"no-store"})
+
+
 @router.get("/chats")
 async def list_chats(request: Request, graph_id: UUID, owner: Owner):
     async with request.app.state.sessions() as db:
