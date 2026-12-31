@@ -162,3 +162,66 @@ async def test_deleted_reference_never_retargeted(f):
     assert await run_once(f.sessions, f.worker)
     task = (await f.state())["tasks"][0]
     assert task["status"] == "FAILED" and task["activity"][-1]["stage"] == "reference_changed"
+
+
+async def formal_focus(f):
+    entity = uuid4()
+    async with f.sessions.begin() as db:
+        await execute(db, """INSERT INTO v1_concept(id,graph_id,label,definition)
+            VALUES (:id,:g,'频率','原定义')""", id=entity, g=f.graph)
+    task = await f.submit("频率", routing="auto")
+    assert task["context"]["network_focus"]
+    return entity, task
+
+
+async def revise_definition(f, entity):
+    async with f.sessions.begin() as db:
+        await execute(db, """UPDATE v1_concept SET definition='修订后的定义',
+            entity_version=entity_version+1 WHERE id=:id""", id=entity)
+        await execute(db, "UPDATE v1_graph SET knowledge_revision=knowledge_revision+1 WHERE id=:g", g=f.graph)
+
+
+def unit_reply(label):
+    return reply(concepts=[dict(label=label)], relations=[
+        dict(source="频率", target=label, label="单位为", category="RELATED_TO")])
+
+
+@scenario
+async def test_retry_after_refresh_uses_effective_revision(f):
+    entity, task = await formal_focus(f)
+    await revise_definition(f, entity)
+    assert await run_once(f.sessions, f.worker)
+    refreshed = await claim(f.sessions, f.worker)
+    assert refreshed["base_knowledge_revision"] == 1
+    await finish(f.sessions, refreshed, error_code="NETWORK_ERROR")
+    retry = await f.submit("重新执行上次失败的请求", task_id=task["task_id"], routing="reference",
+                           operation="retry", expected_revision=1, expected_status="FAILED")
+    assert retry["revision"] == 2
+    with Script(unit_reply("赫兹")) as script:
+        assert await run_once(f.sessions, f.worker)
+    assert "修订后的定义" in str(script.bodies) and "原定义" not in str(script.bodies)
+    assert (await f.state())["tasks"][0]["status"] == "REVIEW"
+
+
+@scenario
+async def test_regeneration_refreshes_formal_focus(f):
+    entity, _ = await formal_focus(f)
+    with Script(unit_reply("赫兹")):
+        assert await run_once(f.sessions, f.worker)
+    old = (await f.state())["tasks"][0]
+    assert old["status"] == "REVIEW"
+    await revise_definition(f, entity)
+    url = f.url + "/changesets/" + old["change_set_id"] + "/regenerate"
+    assert (await f.client.post(url)).status_code == 200
+    with Script(unit_reply("千赫兹")) as script:
+        assert await run_once(f.sessions, f.worker)
+    assert "修订后的定义" in str(script.bodies) and "原定义" not in str(script.bodies)
+    task = (await f.state())["tasks"][0]
+    assert task["status"] == "REVIEW" and task["base_knowledge_revision"] == 1
+    bound = next(op for op in task["operations"] if op["kind"] == "BIND_CONCEPT")
+    assert bound["entity_id"] == str(entity) and bound["existing_definition"] == "修订后的定义"
+    async with f.sessions() as db:
+        history = await one(db, "SELECT operations FROM studio_change_set WHERE id=:id", id=old["change_set_id"])
+    assert history["operations"] == old["operations"]
+    url, body = f.finalize(task)
+    assert (await f.client.post(url, json=body)).status_code == 200

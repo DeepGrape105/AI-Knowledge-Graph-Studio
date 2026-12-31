@@ -26,7 +26,8 @@ async def dispatch(db, graph_id, chat_id, message_id, knowledge, body, actions, 
             original_message = None
             if routing and routing.get("retry_revision"):
                 # topics.recheck already locked this chat and exact task revision.
-                previous = await one(db, """SELECT v.message_id,v.instructions,v.dependency_results,v.base_knowledge_revision,
+                previous = await one(db, """SELECT v.message_id,v.instructions,v.dependency_results,
+                    coalesce(r.refreshed_graph_revision,v.base_knowledge_revision) AS base_knowledge_revision,
                     m.response->'context' AS context,
                     (SELECT max(number)+1 FROM studio_task_revision WHERE task_id=t.id) AS next_revision
                     FROM studio_task_revision v JOIN studio_agent_task t ON t.id=v.task_id

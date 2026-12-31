@@ -2,7 +2,7 @@
 from uuid import UUID
 
 from . import network
-from .db import execute, one
+from .db import execute, one, rows
 from .repositories import event
 from .step_executor import StepFailed
 
@@ -30,6 +30,26 @@ async def requeue(db, run, reference):
     await event(db, run["chat_id"], "progress", **reference, stage="graph_refresh",
                 previous_revision=old, knowledge_revision=new, refresh_count=count+1)
     return True
+
+
+async def refresh_bindings(db, run, operations):
+    """Update the working copy only. Never rematch a deleted concept by label."""
+    bindings = [op for op in operations if op["kind"] == "BIND_CONCEPT"]
+    if not bindings:
+        return
+    current = await rows(db, """SELECT id,label,definition,entity_version FROM v1_concept
+        WHERE graph_id=:graph AND deleted_at IS NULL AND id=ANY(CAST(:ids AS uuid[]))""",
+        graph=run["graph_id"], ids=[UUID(op["entity_id"]) for op in bindings])
+    by_id = {str(row["id"]): row for row in current}
+    for op in bindings:
+        row = by_id.get(op["entity_id"])
+        if not row or (row["entity_version"] != op["entity_version"] and row["label"] != op["label"]):
+            raise StepFailed("GRAPH_REFERENCE_CHANGED")
+        # A copied formal definition follows the entity. Preserve independent
+        # document text, evidence and any distinct proposed definition.
+        if not op.get("evidence") and op.get("definition") == op.get("existing_definition"):
+            op["definition"] = row["definition"] or ""
+        op.update(entity_version=row["entity_version"], existing_definition=row["definition"])
 
 
 async def refresh_context(db, run):
