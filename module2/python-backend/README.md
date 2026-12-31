@@ -15,9 +15,18 @@
 | 正式概念、关系、断言和知识历史 | 写入共用的 Concept、Relation、Evidence、Assertion 聚合表，通过既有触发器追加 Knowledge Revision |
 | History Restore | Python 支持任意知识修订的预览、差异、对象历史对比和多对象联合恢复。独立的笔记与布局恢复沿用各自修订 |
 
+## 生成期间的图谱更新
+
+V43 为运行记录增加当前使用的正式图谱修订和重算次数。升级时先运行迁移，再更新 API、Worker 和前端。
+
+- 另一个会话修改正式知识时，当前任务在下个校验点发现版本变化。Worker 取消本轮发布，沿用原请求、附件、任务版本、运行 ID 和累计预算，在最新图谱上重新检索和生成。布局变化不会触发重算。
+- 每个任务版本最多自动重算两次。任务进度通过 SSE 展示更新前后的图谱版本。若图谱持续变化或引用失效，停止并提示用户。已取消或被新指令替代的任务不会恢复执行。
+- 只有原候选经批准且能够核对实体身份时，才把跨会话候选引用转为正式节点。已生成并进入审核的候选仍遵守审核版本检查，系统不会自动批准或应用。
+- 在隔离的 PostgreSQL 环境中运行 `python -m pytest tests/test_graph_refresh.py tests/test_activity.py -q`，覆盖跨会话审批、预算、重试上限、文档和停止等路径。
+
 ## 本地运行
 
-准备一个独立 PostgreSQL 数据库。`studio.migrate` 以版本顺序初始化 V1–V42，并统一记录至 `studio_python_migration`。有旧 Flyway 账本时，校验原版本及校验和，导入匹配记录后继续运行缺少的迁移。排查迁移时可用 `python -m studio.health` 检查结构。
+准备一个独立 PostgreSQL 数据库。`studio.migrate` 以版本顺序初始化 V1–V43，并统一记录至 `studio_python_migration`。有旧 Flyway 账本时，校验原版本及校验和，导入匹配记录后继续运行缺少的迁移。排查迁移时可用 `python -m studio.health` 检查结构。
 
 在 `module2/python-backend` 下使用 PowerShell。
 

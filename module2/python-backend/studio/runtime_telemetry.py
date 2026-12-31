@@ -38,7 +38,7 @@ def error_category(code):
         return "provider_rejected"
     if code.startswith("INVALID_") or code in {"PLANNER_PROTOCOL_ERROR", "INTENT_POLICY_REJECTED", "NO_CANDIDATE"}:
         return "validation"
-    if code in {"SOURCE_CHANGED", "STALE_GRAPH", "CANDIDATE_INVALIDATED", "OBSERVATION_MISSING"}:
+    if code in {"SOURCE_CHANGED", "STALE_GRAPH", "GRAPH_REFERENCE_CHANGED", "CANDIDATE_INVALIDATED", "OBSERVATION_MISSING"}:
         return "stale_input"
     return "runtime"
 

@@ -83,12 +83,13 @@ async def abandon_attempts(db, run, policy, *, terminal_error=None):
 
 
 class StepExecutor:
-    def __init__(self, sessions, run, lock, policy, *, durable_budget=False):
+    def __init__(self, sessions, run, lock, policy, *, durable_budget=False, before_dispatch=None):
         self.sessions = sessions
         self.run = run
         self.lock = lock
         self.policy = policy
         self.durable_budget = durable_budget
+        self.before_dispatch = before_dispatch
 
     async def block(self, dependencies):
         """Persist downstream outcomes without issuing attempts or consuming budget."""
@@ -148,6 +149,8 @@ class StepExecutor:
         meter = step_model_call.get()
         async with registration(self.sessions, meter.policy if meter else None) as db:
             await self.lock(db)
+            if self.before_dispatch:
+                await self.before_dispatch(db, self.run)
             if meter and meter.policy:
                 meter.permit, due, _ = await acquire(
                     db, self.sessions, meter.policy, estimated_tokens, self.run["lease_owner"],

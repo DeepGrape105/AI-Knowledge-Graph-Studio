@@ -31,6 +31,13 @@ def activity(entry):
             stage, label = "tool", "读取相关图谱或资料"
         else:
             stage, label = "retry", "重新尝试上一步"
+    elif stage == "graph_refresh":
+        label = (f"图谱已从第 {data['previous_revision']} 版更新到第 {data['knowledge_revision']} 版，"
+                 f"正在重新检索和生成（第 {data['refresh_count']} 次）")
+    elif stage == "graph_busy":
+        label = "图谱持续更新，已停止自动重试。请等修改完成后再试"
+    elif stage == "reference_changed":
+        label = "引用的节点已变化或不再可用，请重新引用后发送"
     elif stage == "retrieved":
         if data.get("focus_label"):
             source = "正式图谱" if data.get("focus_origin") == "formal" else "待审核候选"
@@ -74,4 +81,6 @@ async def hydrate(db, chat_id, tasks):
         ) e ORDER BY e.id""", chat=chat_id, ids=list(by_run))
     for row in events:
         item = activity(row)
-        by_run[item["run_id"]].setdefault("activity", []).append(item)
+        task = by_run[item["run_id"]]
+        if item["revision"] == task["revision"]:
+            task.setdefault("activity", []).append(item)

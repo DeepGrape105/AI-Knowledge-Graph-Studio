@@ -40,6 +40,7 @@ async def schedule(db, chat_id, message_id, base_revision, decision: TaskDecisio
             run_id = active_id
             await execute(db, """UPDATE studio_agent_run SET status='QUEUED',revision=:n,generation=generation+1,
                                  attempts=0,takeover_count=0,lease_owner=NULL,lease_until=NULL,
+                                 refreshed_graph_revision=NULL,graph_refresh_count=0,
                                  request_message_id=NULL,available_at=clock_timestamp() WHERE id=:id""",
                           n=number, id=run_id)
         else:
