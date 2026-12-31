@@ -5,6 +5,27 @@
 <a id="system"></a>
 ## System Architecture
 
+```mermaid
+flowchart LR
+  UI[React Flow + Chat] --> N[Nginx] --> API[FastAPI]
+  API --> P[Semantic Router + Policy]
+  P --> DB[(PostgreSQL)]
+  DB --> W[Worker + Lease]
+  W --> C[Task Context + Prepare]
+  C --> R[Research Tools]
+  C --> G
+  C --> D[Document Chunks]
+  R --> G[Generate + Compile]
+  D --> G
+  G --> V[Validate + Grounding]
+  V --> H[Candidate Review]
+  H --> F[Finalize] --> DB
+  DB --> E[SSE Events] --> UI
+  DB --> I[Optional BGE Index] --> C
+```
+
+已有节点的名称匹配和明确的界面操作由后端直接处理。普通对话由模型提供意图与对象，后端解析节点身份、版本和依赖。生成时保留完整候选快照，并提供其他话题的相关概念作为上下文。跨分支连线必须来自模型提出的关系，待审核内容不能充当正式证据。
+
 浏览器通过 Nginx 访问 FastAPI。登录后，图、会话和任务查询会重新核验归属。知识、笔记与位置分开修订，移动一个节点不应使知识编辑冲突。普通图谱问答可直接走确定性统计和结构化事实查询，示例见[问答截图](images/question.png)。
 
 | 边界 | 数据与职责 |
@@ -13,7 +34,7 @@
 | [工作流](../module2/python-backend/studio/workflow.py) | TaskRevision 保留用户指令。Run 记录执行状态。Prepare 后走 Research 或文档 Chunk 分支，独立分支并发，汇合顺序可重建 |
 | [生成](../module2/python-backend/studio/generation.py) | 模型表达领域内容，编译器解析引用，验证器检查权限与证据。可返回候选、无需变化、需要澄清或证据不足 |
 | [审核](../module2/frontend/src/v1/StudioChat.tsx) | 浏览器暂存决定，展示依赖和阻塞原因。提交时附候选快照哈希与请求 ID |
-| [Finalize](../module2/python-backend/studio/changesets.py) | 在事务内复核当前快照、依赖和知识版本，写入获批知识、证据、历史与回执。过期写入需刷新，重复请求可查原结果 |
+| [Finalize](../module2/python-backend/studio/changesets.py) | 在事务内复核当前快照、依赖和知识版本，写入获批知识、证据、历史与回执。正式知识修订过期时需重新生成候选，重复请求可查原结果 |
 
 <a id="runtime"></a>
 ## Agent Runtime & Recovery

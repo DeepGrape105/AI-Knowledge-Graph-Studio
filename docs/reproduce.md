@@ -12,7 +12,7 @@ docker compose exec postgres psql -U studio -d studio_graph -c "select count(*) 
 docker compose logs --tail 60 python-api python-worker
 ```
 
-默认栈重复迁移后预期 40 条记录。如果机器只提供独立 Compose 命令，以 docker-compose 替换 docker compose。若已有服务占用端口，先核对所属项目。不要对有业务数据的部署执行清卷命令。
+默认栈重复迁移后预期 42 条记录。如果机器只提供独立 Compose 命令，以 docker-compose 替换 docker compose。若已有服务占用端口，先核对所属项目。不要对有业务数据的部署执行清卷命令。
 
 ## 本地语义索引
 
@@ -23,7 +23,7 @@ docker compose logs --tail 60 python-api python-worker
 | model_quantized.onnx | 15b717c382bcb518ba457b93ea6850ede7f4f1cd8937454aa06972366cd19bcc |
 | tokenizer.json | 48cea5d44424912a6fd1ea647bf4fe50b55ab8b1e5879c3275f80e339e8fae26 |
 
-先按首页启动语义栈，再写入正式知识，等待至少一次索引轮询，约 30 秒。模型不匹配时可能仍有词法结果。检查 ready 状态和工作流检索观察中的 vector 排名。
+先按[模型配置](configuration.md)启动语义栈，再写入正式知识，等待至少一次索引轮询，约 30 秒。模型不匹配时可能仍有词法结果。检查 ready 状态和工作流检索观察中的 vector 排名。
 
 ```sh
 docker compose -p studio-vector -f compose.yml -f compose.semantic.yml exec postgres psql -U studio -d studio_graph -c "select kind,state,count(*) from studio_semantic_index group by kind,state"
@@ -59,7 +59,12 @@ with isolated() as url:
 PY
 ```
 
-若需复核浏览器演示，先启动独立默认栈并在当前进程设置与容器一致的 STUDIO_DEMO_PASSWORD，安装 websockets。使用 Windows 桌面 Chrome 运行 [browser.py](../evaluation/final/browser.py)。脚本会创建合成图谱并实际终结候选。另一个 [probe.py](../evaluation/final/probe.py) 需要语义栈、索引就绪、第二演示账号和上一步输出的图谱 ID。
+完成前端构建后，可以在装有桌面 Chrome 的 Windows 上从仓库根目录运行[会话浏览器回归](../evaluation/conversation_browser.py)。需要 Docker 和上面的 Python 环境。脚本启动临时数据库和本机服务，使用合成数据。默认运行不需要模型密钥。专项参数 `--answer` 和 `--continuity` 还需要本机私有回放材料。
+
+```sh
+python -m pip install websockets
+python evaluation/conversation_browser.py
+```
 
 ## 离线检索复核
 
@@ -79,4 +84,4 @@ python evaluation/agent/runner.py offline --split dev --out evaluation/runs/offl
 
 ## 发布范围
 
-保留 Python 服务、前端入口的依赖和测试、40 个增量迁移、Compose、合成数据、选取的统计和最小回归夹具。V37 夹具含合成任务的末次回复。旧服务、完整模型请求、原始实验日志、个人环境、账户配置、模型及第三方二进制不随仓库分发。首次构建需自行获取依赖。公开或再分发前请复核项目权属、依赖与模型条款、截图、测试材料及模型输出的使用范围。
+保留 Python 服务、前端入口的依赖和测试、42 个增量迁移、Compose、合成数据、选取的统计和最小回归夹具。V37 夹具含合成任务的末次回复。旧服务、完整模型请求、原始实验日志、个人环境、账户配置、模型及第三方二进制不随仓库分发。首次构建需自行获取依赖。公开或再分发前请复核项目权属、依赖与模型条款、截图、测试材料及模型输出的使用范围。
