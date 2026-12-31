@@ -341,6 +341,8 @@ async def join_tools(state: WorkflowState, runtime: Runtime[Agent], *, round_no)
     outcomes = {key: state["tool_results"][key] for key, _ in tools}
     progress = dict(research_round=round_no, tools_total=len(tools),
                     tools_done=sum("observation" in outcome for outcome in outcomes.values()))
+    if any(outcome.get("error") == "STALE_GRAPH" for outcome in outcomes.values()):
+        raise StepFailed("STALE_GRAPH")
     waiting = [outcome["waiting_until"] for outcome in outcomes.values() if "waiting_until" in outcome]
     if waiting:
         await agent.check("researching", **progress)

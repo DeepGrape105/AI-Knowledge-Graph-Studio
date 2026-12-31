@@ -15,6 +15,7 @@ from .task_context import parent_summary
 from .candidate_publisher import insert_observation, stage_publication
 from .db import Problem, database, execute, one
 from .documents import MAX_CHUNKS, document_chunks, materialize, parse
+from .graph_refresh import refresh_bindings, refresh_context, requeue
 from .migrate import require_schema
 from .provider import Budget, Provider
 from .repositories import event, queue
@@ -66,7 +67,8 @@ async def claim(sessions, owner):
                (r.request_message_id IS NOT NULL AND v.message_id=first_rev.message_id) AS retry_initial,
                CASE WHEN original.intent <> 'COMPOSITE' THEN original.content END AS original_request,
                CASE WHEN initial.intent <> 'COMPOSITE' THEN initial.content END AS original_goal,
-               v.instructions,v.dependency_results,v.base_knowledge_revision,
+               v.instructions,v.dependency_results,
+               coalesce(r.refreshed_graph_revision,v.base_knowledge_revision) AS base_knowledge_revision,
                c.graph_id,c.owner_user_id,m.id AS message_id,m.request_id
         FROM claimed r JOIN studio_agent_task t ON t.id=r.task_id
         JOIN studio_chat c ON c.id=t.chat_id
@@ -120,6 +122,7 @@ async def check(sessions, run, stage=None, **details):
     async with sessions.begin() as db:
         if not await guard(db, run):
             raise LeaseLost
+        await require_current_graph(db, run)
         if stage:
             await event(db, run["chat_id"], "progress", stage=stage, **reference(run), **details)
 
@@ -155,13 +158,16 @@ async def prepare_run(sessions, run):
             FROM studio_agent_run WHERE task_id=:task AND revision=:prev AND status='DONE'
             AND outcome_message IS NOT NULL ORDER BY created_at DESC,id DESC LIMIT 1""",
             task=run["task_id"], prev=run["revision"]-1)
-        previous = await one(db, """SELECT revision,operations FROM studio_change_set
+        previous = await one(db, """SELECT revision,operations,base_knowledge_revision FROM studio_change_set
             WHERE task_id=:task AND revision<:revision AND revision<=coalesce((
               SELECT CAST(m.response->'context'->>'base_revision' AS integer)
               FROM studio_task_revision v JOIN studio_chat_message m ON m.id=v.message_id
               WHERE v.task_id=:task AND v.number=:revision),:revision)
             ORDER BY revision DESC LIMIT 1""",
                              task=run["task_id"], revision=run["revision"])
+        if previous and previous["base_knowledge_revision"] != run["base_knowledge_revision"]:
+            await require_current_graph(db, run)
+            await refresh_bindings(db, run, previous["operations"])
         upload = await one(db, """SELECT a.* FROM studio_attachment a JOIN studio_task_revision v
             ON v.attachment_message_id=a.message_id WHERE v.task_id=:id AND v.number<=:revision
             ORDER BY v.number DESC LIMIT 1""", id=run["task_id"], revision=run["revision"])
@@ -221,6 +227,11 @@ async def finish(sessions, run, operations=None, error_code=None, *, observation
                     await require_current_graph(db, run)
                 except StepFailed as error:
                     disposition, error_code = None, error.code
+        if current["deferred_revision"] is None:
+            if error_code == "STALE_GRAPH" and await requeue(db, run, reference(run)):
+                return
+            if error_code == "GRAPH_REFERENCE_CHANGED":
+                await event(db, chat_id, "progress", **reference(run), stage="reference_changed")
         await execute(db, """UPDATE studio_agent_run SET status=:status,lease_owner=NULL,lease_until=NULL,
                             outcome=:outcome,outcome_message=:message WHERE id=:id""",
                       status="DONE" if operations or disposition else "FAILED", id=run["id"],
@@ -287,7 +298,8 @@ async def document_width(sessions, run, configured):
 async def produce(sessions, run, *, checkpoint_poc=None):
     operations = None
     error_code = None
-    steps = StepExecutor(sessions, run, lambda db: lock(db, run), DOCUMENT_RETRY, durable_budget=True)
+    steps = StepExecutor(sessions, run, lambda db: lock(db, run), DOCUMENT_RETRY, durable_budget=True,
+                         before_dispatch=require_current_graph)
     budget = Budget(max_calls=int(os.getenv("STUDIO_AGENT_MAX_MODEL_CALLS", "30")),
                     max_tokens=int(os.getenv("STUDIO_AGENT_MAX_TOKENS", "150000")),
                     max_output=int(os.getenv("STUDIO_AGENT_MAX_OUTPUT_TOKENS", "2500")),
@@ -299,6 +311,11 @@ async def produce(sessions, run, *, checkpoint_poc=None):
             if run["reclaimed"]:
                 await abandon_attempts(db, run, DOCUMENT_RETRY)
             await require_current_graph(db, run)
+            # Regeneration and manual retries reuse the original message but start
+            # a fresh run whose automatic refresh counter is zero.
+            edit_revision = (run.get("edit") or {}).get("graph_revision")
+            if run["graph_refresh_count"] or edit_revision not in (None, run["base_knowledge_revision"]):
+                await refresh_context(db, run)
         if run["takeover_count"] > MAX_TAKEOVERS:
             await finish(sessions, run, error_code="WORKER_TAKEOVER_LIMIT")
             return

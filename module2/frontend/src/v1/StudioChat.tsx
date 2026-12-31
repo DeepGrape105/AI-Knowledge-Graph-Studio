@@ -547,7 +547,7 @@ function Conversation({ holdPreview, nodeRef, clearNode, url, graphUrl, open, ap
                   if (draft.format === 'draft') setState(previous => !previous ? previous : ({
                     ...previous, tasks: previous.tasks.map(t =>
                       t.id === draft.task_id && t.revision === draft.revision && t.run_id === draft.run_id &&
-                      t.status === 'WORKING' && !['summary','validating'].includes(t.activity?.at(-1)?.stage ?? '')
+                      t.status === 'WORKING' && !['summary','validating','graph_refresh','graph_busy','reference_changed'].includes(t.activity?.at(-1)?.stage ?? '')
                         ? {...t,draft} : t),
                   }));
                   continue;
@@ -559,7 +559,7 @@ function Conversation({ holdPreview, nodeRef, clearNode, url, graphUrl, open, ap
                     ...previous, tasks: previous.tasks.map(t => {
                       if (t.id !== item.task_id || t.run_id !== item.run_id || t.revision !== item.revision ||
                           t.status !== 'WORKING' || Number(item.id) <= Number(t.activity?.at(-1)?.id ?? 0)) return t;
-                      return {...t, draft: ['waiting','repair','validating','summary'].includes(item.stage) ? undefined : t.draft,
+                      return {...t, draft: ['waiting','repair','validating','summary','graph_refresh','graph_busy','reference_changed'].includes(item.stage) ? undefined : t.draft,
                         activity: [...(t.activity ?? []), item].slice(-32)};
                     }),
                   }));

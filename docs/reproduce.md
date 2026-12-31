@@ -12,7 +12,7 @@ docker compose exec postgres psql -U studio -d studio_graph -c "select count(*) 
 docker compose logs --tail 60 python-api python-worker
 ```
 
-默认栈重复迁移后预期 42 条记录。如果机器只提供独立 Compose 命令，以 docker-compose 替换 docker compose。若已有服务占用端口，先核对所属项目。不要对有业务数据的部署执行清卷命令。
+默认栈重复迁移后预期 43 条记录。如果机器只提供独立 Compose 命令，以 docker-compose 替换 docker compose。若已有服务占用端口，先核对所属项目。不要对有业务数据的部署执行清卷命令。
 
 ## 本地语义索引
 
@@ -84,4 +84,4 @@ python evaluation/agent/runner.py offline --split dev --out evaluation/runs/offl
 
 ## 发布范围
 
-保留 Python 服务、前端入口的依赖和测试、42 个增量迁移、Compose、合成数据、选取的统计和最小回归夹具。V37 夹具含合成任务的末次回复。旧服务、完整模型请求、原始实验日志、个人环境、账户配置、模型及第三方二进制不随仓库分发。首次构建需自行获取依赖。公开或再分发前请复核项目权属、依赖与模型条款、截图、测试材料及模型输出的使用范围。
+保留 Python 服务、前端入口的依赖和测试、43 个增量迁移、Compose、合成数据、选取的统计和最小回归夹具。V37 夹具含合成任务的末次回复。旧服务、完整模型请求、原始实验日志、个人环境、账户配置、模型及第三方二进制不随仓库分发。首次构建需自行获取依赖。公开或再分发前请复核项目权属、依赖与模型条款、截图、测试材料及模型输出的使用范围。
